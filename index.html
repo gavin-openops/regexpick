@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RegexPick: select text, get a regex</title>
+<meta name="claude:search" content="RegexPick is a regex generator: paste text, highlight the part you want, and it suggests regular expressions from exact to loose, with live match highlighting. You can leave parts out, mark text that must not match, and swap parts for named capture groups. Output for JavaScript, Python and grep. Also known as a regex builder, regex from example, or pattern extractor.">
+<meta name="description" content="Paste text, select the part you want, and get regex suggestions from strict to general. Leave parts out, swap parts for placeholders, and see every match highlighted. Runs in your browser.">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  #viewer { white-space: pre-wrap; word-break: break-word; tab-size: 4; }
+  #viewer ::selection { background: #93c5fd; }
+  .mk-cap { background: #e0f2fe; box-shadow: inset 0 -2px 0 #0284c7; }
+  .mk-neg { background: #ffe4e6; text-decoration: line-through; text-decoration-color: #e11d48; }
+  .mk-ex  { background: #f1f5f9; color: #64748b; text-decoration: line-through; text-decoration-color: #94a3b8; }
+  .mk-ctx { background: #f1f5f9; color: #475569; box-shadow: inset 0 -2px 0 #94a3b8; }
+  .mk-ph  { background: #ede9fe; box-shadow: inset 0 -2px 0 #7c3aed; }
+  .ph-end::after { content: attr(data-label); font-size: 10px; line-height: 1; padding: 1px 4px; margin-left: 2px; border-radius: 4px; background: #7c3aed; color: #fff; vertical-align: super; font-family: ui-sans-serif, system-ui, sans-serif; }
+  .hit { background: #fde68a; }
+  .hit.mk-cap { background: #fcd34d; }
+  .hit.mk-neg { background: #fca5a5; }
+  .hit-start { border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
+  .cand.active { border-color: #4f46e5; box-shadow: 0 0 0 2px #c7d2fe; }
+  #pop { position: absolute; z-index: 50; }
+  kbd { font-size: 10px; padding: 0 4px; border: 1px solid #cbd5e1; border-bottom-width: 2px; border-radius: 4px; background: #f8fafc; color: #475569; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<header class="border-b bg-white">
+  <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center gap-3">
+    <div class="flex items-center gap-2">
+      <div class="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center mono font-bold">.*</div>
+      <div>
+        <h1 class="text-lg font-semibold leading-tight">RegexPick</h1>
+        <p class="text-xs text-slate-500 leading-tight">Select the text you want. Get the regex.</p>
+      </div>
+    </div>
+    <ol class="hidden md:flex items-center gap-4 ml-6 text-xs text-slate-500">
+      <li><span class="font-semibold text-slate-700">1</span> Paste text</li>
+      <li><span class="font-semibold text-slate-700">2</span> Select a part and press <kbd>C</kbd> (or just copy it)</li>
+      <li><span class="font-semibold text-slate-700">3</span> Leave bits out <kbd>X</kbd> or swap in placeholders <kbd>P</kbd></li>
+      <li><span class="font-semibold text-slate-700">4</span> Pick a pattern</li>
+    </ol>
+    <div class="ml-auto text-xs text-slate-400">Runs in your browser. Nothing you paste leaves this page.</div>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-4 py-4 grid lg:grid-cols-2 gap-4">
+  <!-- LEFT: text -->
+  <section class="space-y-4 min-w-0">
+    <div class="bg-white rounded-xl border shadow-sm">
+      <div class="flex items-center gap-2 px-3 py-2 border-b">
+        <h2 class="font-semibold text-sm">Your text</h2>
+        <span id="textInfo" class="text-xs text-slate-400"></span>
+        <div class="ml-auto flex gap-2">
+          <button id="btnSample" class="text-xs px-2 py-1 rounded border hover:bg-slate-50">Load sample</button>
+          <button id="btnEdit" class="text-xs px-2 py-1 rounded border hover:bg-slate-50">Edit text</button>
+          <button id="btnDone" class="hidden text-xs px-2 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700">Done editing</button>
+          <button id="btnClearMarks" class="text-xs px-2 py-1 rounded border hover:bg-slate-50">Clear marks</button>
+        </div>
+      </div>
+      <textarea id="src" spellcheck="false" class="mono text-sm w-full h-80 p-3 outline-none resize-y hidden" placeholder="Paste your text here: logs, a CSV, an email, HTML, anything.&#10;&#10;Then select the part you want a regex for."></textarea>
+      <div id="viewer" class="mono text-sm p-3 min-h-[20rem] max-h-[34rem] overflow-auto select-text cursor-text" tabindex="0" aria-label="Your text. Select a part to build a regex."></div>
+      <div class="px-3 py-2 border-t text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+        <span><span class="mk-cap px-1">example</span> what you want to match</span>
+        <span><span class="mk-ph px-1">placeholder</span> becomes a capture group</span>
+        <span><span class="mk-ex px-1">left out</span> matched, not captured</span>
+        <span><span class="mk-ctx px-1">context</span> must be there, not in the match</span>
+        <span><span class="mk-neg px-1">excluded</span> must not match</span>
+        <span><span class="hit px-1">match</span> current pattern</span>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-xl border shadow-sm">
+      <div class="px-3 py-2 border-b flex items-center">
+        <h2 class="font-semibold text-sm">Marks</h2>
+        <span class="ml-2 text-xs text-slate-400">Select text above to add more</span>
+      </div>
+      <div id="marks" class="p-3 text-sm space-y-3"></div>
+    </div>
+  </section>
+
+  <!-- RIGHT: suggestions -->
+  <section class="space-y-4 min-w-0">
+    <div class="bg-white rounded-xl border shadow-sm">
+      <div class="flex items-center gap-2 px-3 py-2 border-b">
+        <h2 class="font-semibold text-sm">Suggested patterns</h2>
+        <label class="ml-auto text-xs text-slate-500 flex items-center gap-1">Copy as
+          <select id="flavor" class="text-xs border rounded px-1 py-0.5 bg-white">
+            <option value="js">JavaScript</option>
+            <option value="py">Python</option>
+            <option value="ere">grep -E</option>
+          </select>
+        </label>
+      </div>
+      <div id="notes"></div>
+      <div id="cands" class="p-3 space-y-2"></div>
+    </div>
+
+    <div class="bg-white rounded-xl border shadow-sm">
+      <div class="px-3 py-2 border-b flex items-center gap-2">
+        <h2 class="font-semibold text-sm">Try or tweak</h2>
+        <span id="reStatus" class="text-xs text-slate-500"></span>
+      </div>
+      <div class="p-3 space-y-2">
+        <div class="flex items-center gap-1 mono text-sm">
+          <span class="text-slate-400">/</span>
+          <input id="re" spellcheck="false" class="flex-1 min-w-0 border rounded px-2 py-1.5 mono text-sm" placeholder="Type a regex, or click a suggestion">
+          <span class="text-slate-400">/</span>
+          <input id="flags" spellcheck="false" class="w-14 border rounded px-2 py-1.5 mono text-sm" placeholder="flags" title="Flags: i (ignore case), m (multiline), s (dot matches newline), u (unicode)">
+        </div>
+        <div id="reError" class="hidden text-xs text-rose-600"></div>
+        <div id="matches" class="text-sm"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="pop" class="hidden bg-slate-900 text-white rounded-lg shadow-lg p-1 flex gap-1 text-xs" role="toolbar" aria-label="Mark selection">
+  <button data-act="capture" class="px-2 py-1 rounded hover:bg-slate-700" title="Use as the example to match">Capture <kbd class="!bg-slate-800 !text-slate-300 !border-slate-600">C</kbd></button>
+  <button data-act="add" class="px-2 py-1 rounded hover:bg-slate-700" title="Add as another example">+ Example <kbd class="!bg-slate-800 !text-slate-300 !border-slate-600">A</kbd></button>
+  <button data-act="exclude" class="px-2 py-1 rounded hover:bg-slate-700" title="Inside an example: leave it out. Elsewhere: must not match.">Exclude <kbd class="!bg-slate-800 !text-slate-300 !border-slate-600">X</kbd></button>
+  <button data-act="ph" class="px-2 py-1 rounded hover:bg-slate-700" title="Swap this part for a placeholder (capture group)">Placeholder <kbd class="!bg-slate-800 !text-slate-300 !border-slate-600">P</kbd></button>
+</div>
+
+<div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-sm px-3 py-2 rounded-lg shadow-lg"></div>
+
+<footer class="max-w-7xl mx-auto px-4 pb-8 text-xs text-slate-400">
+  Tips: copying a selection (Ctrl/Cmd+C) captures it straight away. Exclude a part at the start or end of an example to turn it into context (lookbehind/lookahead). Exclude text outside your examples to say "don't match this".
+</footer>
+
+<script>
+'use strict';
+/* =========================================================
+   Core: tokenising, merging and pattern generation (JS syntax)
+   ========================================================= */
+const RP = (() => {
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
+  const escCls = c => c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : (/[\]\\^-]/.test(c) ? '\\' + c : c);
+  const q = (mn, mx) => mn === mx ? (mn === 1 ? '' : `{${mn}}`) : `{${mn},${mx}}`;
+  const len = s => [...s].length;
+
+  const isUp = ch => ch !== ch.toLowerCase() && ch === ch.toUpperCase();
+  const isLo = ch => ch !== ch.toUpperCase() && ch === ch.toLowerCase();
+  function caseOf(v) {
+    const c = [...v];
+    if (c.every(isUp)) return 'upper';
+    if (c.every(isLo)) return 'lower';
+    if (c.length > 1 && isUp(c[0]) && c.slice(1).every(isLo)) return 'cap';
+    return 'mixed';
+  }
+
+  function tokenize(str, role) {
+    const out = []; const re = /(\d+)|(\p{L}+)|(\s+)|([\s\S])/gu; let m;
+    while ((m = re.exec(str))) {
+      if (m[1]) out.push({ t: 'D', v: m[1], role });
+      else if (m[2]) out.push({ t: 'A', v: m[2], role, c: caseOf(m[2]) });
+      else if (m[3]) out.push({ t: 'S', v: m[3], role });
+      else out.push({ t: 'P', v: m[4], role });
+    }
+    return out;
+  }
+
+  function autoType(s) {
+    if (/^\d+$/.test(s)) return 'digits';
+    if (/^-?\d[\d,]*(\.\d+)?$/.test(s)) return 'number';
+    if (/^\p{L}+$/u.test(s)) return 'letters';
+    if (/^\w+$/.test(s)) return 'word';
+    if (/^\S+$/.test(s)) return 'nonspace';
+    return 'anything';
+  }
+
+  // Split one example (a capture range) into role-tagged tokens.
+  function exampleTokens(text, cap, excludes, phs) {
+    const inner = [];
+    excludes.forEach(x => { const s = Math.max(x.s, cap.s), e = Math.min(x.e, cap.e); if (s < e) inner.push({ s, e, kind: 'ex' }); });
+    phs.forEach(p => { if (p.s >= cap.s && p.e <= cap.e) inner.push({ s: p.s, e: p.e, kind: 'ph', ph: p }); });
+    inner.sort((a, b) => a.s - b.s || b.e - a.e);
+    const segs = []; let pos = cap.s;
+    for (const r of inner) {
+      if (r.s < pos) continue;
+      if (r.s > pos) segs.push({ kind: 'lit', s: pos, e: r.s });
+      segs.push(r); pos = r.e;
+    }
+    if (pos < cap.e) segs.push({ kind: 'lit', s: pos, e: cap.e });
+    // leading / trailing exclusions are context
+    let a = 0, b = segs.length - 1;
+    while (a < segs.length && segs[a].kind === 'ex') { segs[a].role = 'pre'; a++; }
+    while (b >= a && segs[b].kind === 'ex') { segs[b].role = 'post'; b--; }
+    const tokens = [];
+    for (const sg of segs) {
+      const str = text.slice(sg.s, sg.e);
+      if (sg.kind === 'ph') tokens.push({ t: 'PH', v: str, role: 'in', ph: sg.ph });
+      else if (sg.kind === 'ex') tokens.push(...tokenize(str, sg.role || 'ex'));
+      else tokens.push(...tokenize(str, 'in'));
+    }
+    const preLen = segs.filter(s => s.role === 'pre').reduce((n, s) => n + s.e - s.s, 0);
+    const postLen = segs.filter(s => s.role === 'post').reduce((n, s) => n + s.e - s.s, 0);
+    return {
+      s: cap.s, e: cap.e, spanS: cap.s + preLen, spanE: cap.e - postLen, tokens,
+      hasPh: tokens.some(t => t.t === 'PH'), hasInnerEx: tokens.some(t => t.role === 'ex'),
+      hasIn: tokens.some(t => t.role === 'in')
+    };
+  }
+
+  const sigOf = t => t.role + '|' + t.t + (t.t === 'PH' ? '|' + t.ph.type + '|' + (t.ph.name || '') + '|' + (t.ph.custom || '') : '');
+  function merge(lists) {
+    const n = lists[0].length;
+    if (!lists.every(l => l.length === n)) return null;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const col = lists.map(l => l[i]); const sg = sigOf(col[0]);
+      if (!col.every(t => sigOf(t) === sg)) return null;
+      const m = { t: col[0].t, role: col[0].role, vals: col.map(t => t.v), ph: col[0].ph };
+      if (m.t === 'A') {
+        const cs = new Set(col.map(t => t.c));
+        if (cs.size === 1) m.c = col[0].c;
+        else if ([...cs].every(c => c === 'upper' || c === 'cap') && col.every(t => t.c !== 'upper' || len(t.v) === 1)) m.c = 'cap';
+        else m.c = 'mixed';
+      }
+      out.push(m);
+    }
+    return out;
+  }
+
+  function wordify(tokens) {
+    const out = [];
+    for (const t of tokens) {
+      const w = t.t === 'A' || t.t === 'D' || (t.t === 'P' && t.v === '_');
+      const last = out[out.length - 1];
+      if (w && last && last.t === 'W' && last.role === t.role) last.v += t.v;
+      else if (w) out.push({ t: 'W', v: t.v, role: t.role });
+      else out.push(t);
+    }
+    return out;
+  }
+
+  function classOf(vals) {
+    const chars = [...new Set(vals)];
+    if (chars.some(c => c.length > 1)) return '(?:' + chars.map(esc).join('|') + ')';
+    return '[' + chars.map(escCls).join('') + ']';
+  }
+
+  function letters(c, fixed, mn, mx, C) {
+    const U = C.uni ? '\\p{Lu}' : '[A-Z]', Lo = C.uni ? '\\p{Ll}' : '[a-z]', Any = C.uni ? '\\p{L}' : '[A-Za-z]';
+    if (c === 'cap') return mx - 1 <= 0 ? U : U + Lo + (fixed ? q(Math.max(0, mn - 1), mx - 1) : '*');
+    if (c === 'upper') return U + (fixed ? q(mn, mx) : '+');
+    if (c === 'lower') return Lo + (fixed ? q(mn, mx) : '+');
+    return Any + (fixed ? q(mn, mx) : '+');
+  }
+
+  function phBody(ph, C, next) {
+    switch (ph.type) {
+      case 'digits': return '\\d+';
+      case 'number': return '-?\\d[\\d,]*(?:\\.\\d+)?';
+      case 'letters': return (C.uni ? '\\p{L}' : '[A-Za-z]') + '+';
+      case 'word': return '\\w+';
+      case 'nonspace': return '\\S+';
+      case 'custom': return ph.custom || '.+?';
+      default: {
+        if (!next) return '.+';
+        if (next.t === 'S') return '\\S+';
+        if (next.t === 'P' && next.vals.every(v => v === next.vals[0]) && next.vals[0].length === 1) return '[^' + escCls(next.vals[0]) + '\\n]+';
+        return '.+?';
+      }
+    }
+  }
+  const phPattern = (ph, C, next) => { const b = phBody(ph, C, next); return ph.name ? `(?<${ph.name}>${b})` : `(${b})`; };
+
+  function renderTok(m, level, C, next) {
+    if (m.t === 'PH') return phPattern(m.ph, C, next);
+    const vals = m.vals, v0 = vals[0], same = vals.every(v => v === v0);
+    if (m.t === 'P') return same ? esc(v0) : classOf(vals);
+    if (level === 'exact' || (level === 'agree' && same)) return esc(v0);
+    if (m.t === 'W') return C.uni ? '[\\p{L}\\d_]+' : '\\w+';
+    const lens = vals.map(len), mn = Math.min(...lens), mx = Math.max(...lens);
+    const fixed = level === 'shape' || level === 'agree';
+    if (m.t === 'S') {
+      if (level === 'numbers' && same) return esc(v0);
+      if (fixed || level === 'numbers') return (same && v0 === ' ') ? ' ' : '\\s' + q(mn, mx);
+      return '\\s+';
+    }
+    if (m.t === 'D') return '\\d' + (fixed ? q(mn, mx) : '+');
+    if (m.t === 'A') {
+      if (level === 'numbers' && same) return esc(v0);
+      return letters(m.c, fixed, mn, mx, C);
+    }
+    return esc(v0);
+  }
+
+  function assembleParts(toks, level, C) {
+    if (!toks) return null;
+    const pre = [], body = [], post = [];
+    toks.forEach(t => (t.role === 'pre' ? pre : t.role === 'post' ? post : body).push(t));
+    if (!body.some(t => t.role === 'in')) return null;
+    const hasEx = body.some(t => t.role === 'ex');
+    let out = '', run = '';
+    const flush = () => { if (run) { out += hasEx ? '(' + run + ')' : run; run = ''; } };
+    for (let i = 0; i < body.length; i++) {
+      const t = body[i]; const next = body[i + 1] || post[0] || null;
+      if (t.role === 'ex') {
+        flush();
+        if (level === 'loose') { while (body[i + 1] && body[i + 1].role === 'ex') i++; out += '.+?'; }
+        else out += renderTok(t, level, C, next);
+      } else run += renderTok(t, level, C, next);
+    }
+    flush();
+    const ctx = arr => arr.map((t, i) => renderTok(t, 'agree', C, arr[i + 1])).join('');
+    return { pre: pre.length ? '(?<=' + ctx(pre) + ')' : '', body: out, post: post.length ? '(?=' + ctx(post) + ')' : '', hasCtx: !!(pre.length || post.length) };
+  }
+  const assemble = (toks, level, C) => { const p = assembleParts(toks, level, C); return p ? p.pre + p.body + p.post : null; };
+
+  const FORMATS = [
+    ['ISO date and time', String.raw`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?`],
+    ['ISO date', String.raw`\d{4}-\d{2}-\d{2}`],
+    ['Date with slashes', String.raw`\d{1,2}\/\d{1,2}\/\d{2,4}`],
+    ['Time', String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?`],
+    ['Email address', String.raw`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`],
+    ['URL', String.raw`https?:\/\/[^\s"'<>]+`],
+    ['IPv4 address', String.raw`(?:\d{1,3}\.){3}\d{1,3}`],
+    ['UUID', String.raw`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`],
+    ['MAC address', String.raw`[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}`],
+    ['Hex colour', String.raw`#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b`],
+    ['Money amount', String.raw`[$€£¥]\s?\d[\d,]*(?:\.\d{2})?`],
+    ['Phone number', String.raw`\+?\d{0,3}[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}`],
+    ['Version number', String.raw`v?\d+\.\d+\.\d+(?:-[\w.]+)?`],
+    ['Hashtag', String.raw`#\w+`],
+    ['Mention', String.raw`@\w+`],
+    ['Quoted text', String.raw`"[^"\n]*"`],
+    ['Decimal number', String.raw`-?\d+\.\d+`],
+    ['Whole number', String.raw`-?\d+`],
+  ];
+
+  function labelFor(text, exs) {
+    const befores = exs.map(x => { const ls = text.lastIndexOf('\n', x.s - 1) + 1; return text.slice(Math.max(ls, x.s - 40), x.s); });
+    let suf = befores[0];
+    for (const b of befores.slice(1)) {
+      let k = 0; while (k < suf.length && k < b.length && suf[suf.length - 1 - k] === b[b.length - 1 - k]) k++;
+      suf = suf.slice(suf.length - k);
+    }
+    const src0 = befores[0]; const idx = src0.length - suf.length;
+    if (idx > 0 && /\S/.test(src0[idx - 1]) && /^\S/.test(suf)) suf = suf.replace(/^\S+/, '');
+    suf = suf.replace(/^\s+/, '');
+    // keep only the last chunk, e.g. "user=" or "Name: "
+    const core = suf.replace(/\s+$/, ''); const cut = core.search(/\S+$/);
+    if (cut > 0) suf = suf.slice(cut);
+    if (suf.length > 24) suf = suf.slice(-24);
+    if (/\d/.test(suf)) return '';
+    return /\S/.test(suf) ? suf : '';
+  }
+
+  function generate(text, marks) {
+    const caps = marks.captures.slice().sort((a, b) => a.s - b.s);
+    const res = { cands: [], exs: [], notes: [] };
+    if (!caps.length) return res;
+    const exs = caps.map(c => exampleTokens(text, c, marks.excludes, marks.placeholders));
+    res.exs = exs;
+    if (!exs.every(x => x.hasIn)) { res.notes.push('One of your examples is fully excluded, so there is nothing left to match.'); return res; }
+    const C = { uni: exs.some(x => x.tokens.some(t => t.t === 'A' && !/^[A-Za-z]+$/.test(t.v))) };
+    const add = (kind, label, desc, src, extra = {}) => {
+      if (!src) return;
+      const flags = (extra.m ? 'm' : '') + (/\\p\{/.test(src) ? 'u' : '');
+      if (res.cands.some(c => c.src === src && c.flags === flags)) return;
+      res.cands.push({ kind, label, desc, src, flags, ...extra });
+    };
+    const lists = exs.map(x => x.tokens);
+    const multi = exs.length > 1;
+    const merged = merge(lists);
+    const base = merged || merge([lists[0]]);
+    if (multi && !merged) res.notes.push('Your examples have different structures, so most suggestions are built from the first one. Check the tick marks to see which also match the others.');
+    const big = base.length > 400;
+    if (big) res.notes.push('That is a long selection, so only a few kinds of suggestion are shown.');
+
+    const anyPh = exs.some(x => x.hasPh);
+    if (!multi) add('exact', anyPh ? 'Exact text around placeholders' : 'Exact text', anyPh ? 'Fixed text stays exact; placeholders vary.' : 'Only this exact text.', assemble(base, 'exact', C));
+    else {
+      const alts = [...new Set(lists.map(l => assemble(merge([l]), 'exact', C)).filter(Boolean).map(a => a.replace(/\(\?<([A-Za-z_]\w*)>/g, '(')))];
+      add('exact', 'Any of these exact values', 'Only the exact examples you picked.', alts.length > 1 ? '(?:' + alts.join('|') + ')' : alts[0]);
+    }
+    if (!big) {
+      if (multi && merged) add('agree', 'Same where your examples agree', 'Keeps what is identical in every example and lets the rest vary.', assemble(merged, 'agree', C));
+      add('shape', 'Same shape', 'Same kinds of characters, same lengths.', assemble(base, 'shape', C));
+      if (base.some(t => t.t === 'D' && t.role !== 'pre' && t.role !== 'post')) add('numbers', 'Numbers can change', 'Keeps the words, lets every number vary.', assemble(base, 'numbers', C));
+    }
+    add('flex', 'Flexible lengths', 'Same kinds of characters, any length.', assemble(base, 'flex', C));
+    const wl = lists.map(wordify);
+    add('loose', 'Loose', 'Any word characters and spacing, punctuation kept.', assemble(merge(wl) || merge([wl[0]]), 'loose', C));
+
+    // Known formats
+    const ctxP = assembleParts(base, 'agree', C);
+    if (!exs.some(x => x.hasPh || x.hasInnerEx)) {
+      const bodies = exs.map(x => text.slice(x.spanS, x.spanE));
+      let n = 0;
+      for (const [name, f] of FORMATS) {
+        const re = new RegExp('^(?:' + f + ')$');
+        if (bodies.every(b => re.test(b))) {
+          add('format', 'Looks like: ' + name, 'A common pattern for this kind of value.', (ctxP ? ctxP.pre : '') + f + (ctxP ? ctxP.post : ''));
+          if (++n >= 2) break;
+        }
+      }
+    }
+
+    // After a label (automatic context) when the user set no context of their own
+    const flexP = assembleParts(base, 'flex', C);
+    if (flexP && !flexP.hasCtx) {
+      const label = labelFor(text, exs);
+      if (label) {
+        const shown = label.length > 18 ? '…' + label.slice(-18) : label;
+        add('label', `After "${shown.trim()}"`, 'Only when it follows the same label. The label is not part of the match.', '(?<=' + esc(label) + ')' + flexP.body);
+        add('labelgroup', `"${shown.trim()}" then group 1`, 'Matches the label too. Your value is in group 1. Works in every flavour.', esc(label) + '(' + flexP.body + ')');
+      }
+      const lineOf = x => { const ls = text.lastIndexOf('\n', x.s - 1) + 1; let le = text.indexOf('\n', x.e); if (le < 0) le = text.length; if (text[le - 1] === '\r') le--; return [ls, le]; };
+      if (exs.every(x => { const [ls, le] = lineOf(x); return ls === x.s && le === x.e; }))
+        add('line', 'Whole line', 'Lines with this shape (multiline mode).', '^' + flexP.body + '$', { m: true });
+    }
+    return res;
+  }
+
+  function runRe(src, flags, text, limit = 5000) {
+    let re;
+    try { re = new RegExp(src, 'g' + (flags || '').replace(/[gdy]/g, '') + 'd'); }
+    catch (e) { return { error: e.message.replace(/^Invalid regular expression: /, ''), matches: [] }; }
+    const out = []; let m;
+    while ((m = re.exec(text))) {
+      out.push({ s: m.index, e: m.index + m[0].length, text: m[0], groups: m.slice(1), named: m.groups || null, indices: m.indices || null });
+      if (m[0].length === 0) re.lastIndex++;
+      if (out.length >= limit) break;
+    }
+    return { matches: out, capped: out.length >= limit };
+  }
+
+  function negatives(marks) {
+    // exclusions outside every capture = "must not match"
+    let out = [];
+    for (const x of marks.excludes) {
+      let parts = [{ s: x.s, e: x.e }];
+      for (const c of marks.captures) parts = parts.flatMap(p => subtract(p, c));
+      out.push(...parts);
+    }
+    return out.filter(p => p.e > p.s);
+  }
+  function subtract(a, b) {
+    if (b.e <= a.s || b.s >= a.e) return [a];
+    const r = [];
+    if (b.s > a.s) r.push({ ...a, s: a.s, e: b.s });
+    if (b.e < a.e) r.push({ ...a, s: b.e, e: a.e });
+    return r;
+  }
+
+  function evaluate(c, text, exs, negs) {
+    const r = runRe(c.src, c.flags, text);
+    c.error = r.error || null; c.count = r.matches.length; c.capped = r.capped;
+    c.hits = exs.filter(x => r.matches.some(m => m.s <= x.spanS && m.e >= x.spanE && (m.e - m.s) <= (x.e - x.s) + 80)).length;
+    c.negHits = negs.filter(n => r.matches.some(m => m.e > m.s && m.s < n.e && m.e > n.s)).length;
+    return c;
+  }
+
+  function pickSuggested(cands, nEx, nNeg) {
+    const ok = c => !c.error && c.hits === nEx && c.negHits === 0;
+    const order = nEx > 1 || nNeg ? ['format', 'agree', 'numbers', 'flex', 'shape', 'loose', 'exact', 'label']
+                                  : ['format', 'numbers', 'flex', 'loose', 'shape', 'exact'];
+    for (const k of order) { const c = cands.find(c => c.kind === k && ok(c)); if (c) return c; }
+    return cands.find(ok) || cands[0] || null;
+  }
+
+  // ---------- flavour conversion (from JS syntax) ----------
+  function findClose(src, i) { // i at '(' ; returns index of matching ')'
+    let depth = 0, inCls = false;
+    for (let j = i; j < src.length; j++) {
+      const c = src[j];
+      if (c === '\\') { j++; continue; }
+      if (inCls) { if (c === ']') inCls = false; continue; }
+      if (c === '[') { inCls = true; continue; }
+      if (c === '(') depth++;
+      else if (c === ')') { depth--; if (depth === 0) return j; }
+    }
+    return src.length - 1;
+  }
+  function variableWidth(s) {
+    return /(^|[^\\])[*+?]/.test(s) || /\{\d+,\d*\}/.test(s) || /\|/.test(s);
+  }
+  const ERE_SPECIAL = /[.[\]()*+?{}|^$\\]/;
+  const ERE_CLS = { d: ['0-9', '[0-9]'], w: ['[:alnum:]_', '[[:alnum:]_]'], s: ['[:space:]', '[[:space:]]'], S: [null, '[^[:space:]]'], D: [null, '[^0-9]'], W: [null, '[^[:alnum:]_]'], t: ['\t', '\t'], n: [null, null], r: [null, null] };
+  const PROP = { L: ['[^\\W\\d_]', '[:alpha:]'], Lu: ['[^\\W\\d_]', '[:upper:]'], Ll: ['[^\\W\\d_]', '[:lower:]'] };
+
+  function convert(src, flavor) {
+    if (flavor === 'js') return { src, notes: [] };
+    if (flavor === 'py') src = src.split('[\\p{L}\\d_]').join('\\w');
+    const notes = new Set(); let out = ''; let i = 0; let lastQuant = false;
+    while (i < src.length) {
+      const c = src[i];
+      if (c === '\\') {
+        const n = src[i + 1];
+        const pm = src.slice(i).match(/^\\[pP]\{(\w+)\}/);
+        if (pm) {
+          const p = PROP[pm[1]] || PROP.L;
+          if (flavor === 'py') { out += p[0]; if (pm[1] !== 'L') notes.add('Python\'s re has no upper/lower-case letter classes, so any letter is allowed.'); }
+          else out += '[' + p[1] + ']';
+          i += pm[0].length; lastQuant = false; continue;
+        }
+        if (flavor === 'py') { out += n === '/' ? '/' : c + n; }
+        else {
+          if (ERE_CLS[n]) { const v = ERE_CLS[n][1]; if (v === null) return { src: null, why: 'grep works one line at a time, so it cannot match line breaks.' }; out += v; }
+          else out += ERE_SPECIAL.test(n) ? '\\' + n : n;
+        }
+        i += 2; lastQuant = false; continue;
+      }
+      if (c === '[') {
+        // copy / rebuild a character class
+        let j = i + 1, neg = false; if (src[j] === '^') { neg = true; j++; }
+        const items = []; let hasProp = false;
+        while (j < src.length && src[j] !== ']') {
+          if (src[j] === '\\') {
+            const pm = src.slice(j).match(/^\\[pP]\{(\w+)\}/);
+            if (pm) { hasProp = true; items.push({ frag: (PROP[pm[1]] || PROP.L)[1] }); j += pm[0].length; continue; }
+            const n = src[j + 1];
+            if (ERE_CLS[n]) {
+              if (n === 'n' || n === 'r') { j += 2; continue; }
+              if (ERE_CLS[n][0] === null) return { src: null, why: 'This pattern uses a bracket feature grep -E does not have.' };
+              items.push({ frag: ERE_CLS[n][0] });
+            } else items.push({ ch: n, escaped: true });
+            j += 2; continue;
+          }
+          items.push({ ch: src[j] }); j++;
+        }
+        if (flavor === 'py') {
+          if (hasProp) return { src: null, why: 'Python\'s re has no Unicode letter classes inside brackets.' };
+          out += src.slice(i, j + 1).replace(/\\\//g, '/');
+        } else {
+          const ranges = [], singles = [], frags = [];
+          for (let k = 0; k < items.length; k++) {
+            const a = items[k], d = items[k + 1], b = items[k + 2];
+            if (a.ch !== undefined && d && d.ch === '-' && !d.escaped && b && b.ch !== undefined) { ranges.push(a.ch + '-' + b.ch); k += 2; }
+            else if (a.frag) frags.push(a.frag);
+            else singles.push(a.ch);
+          }
+          const hasClose = singles.includes(']'), hasDash = singles.includes('-'), hasCaret = singles.includes('^');
+          const rest = singles.filter(c => c !== ']' && c !== '-' && c !== '^');
+          let body = (hasClose ? ']' : '') + ranges.join('') + rest.join('') + frags.join('') + (hasCaret ? '^' : '') + (hasDash ? '-' : '');
+          if (body === '^' && !neg) out += '\\^';
+          else out += '[' + (neg ? '^' : '') + body + ']';
+        }
+        i = j + 1; lastQuant = false; continue;
+      }
+      if (c === '(' && src[i + 1] === '?') {
+        const rest = src.slice(i); let m;
+        if ((m = rest.match(/^\(\?<([A-Za-z_]\w*)>/))) { out += flavor === 'py' ? `(?P<${m[1]}>` : '('; i += m[0].length; lastQuant = false; continue; }
+        if (rest.startsWith('(?:')) { out += flavor === 'py' ? '(?:' : '('; i += 3; lastQuant = false; continue; }
+        if (/^\(\?<?[=!]/.test(rest)) {
+          if (flavor === 'ere') return { src: null, why: 'grep -E has no lookbehind or lookahead. Try the "then group 1" suggestion instead.' };
+          if (rest.startsWith('(?<')) {
+            const close = findClose(src, i); const inner = src.slice(i + 4, close);
+            if (variableWidth(inner)) return { src: null, why: 'Python needs lookbehinds with a fixed width.' };
+          }
+        }
+      }
+      if (flavor === 'ere' && c === '?' && lastQuant) { notes.add('grep -E has no lazy quantifiers, so this one is greedy and may match more.'); i++; lastQuant = false; continue; }
+      out += c;
+      lastQuant = /[*+?}]/.test(c);
+      i++;
+    }
+    return { src: out, notes: [...notes] };
+  }
+
+  function codeFor(src, flags, flavor) {
+    if (flavor === 'js') return `const re = /${src}/g${flags};`;
+    if (flavor === 'py') {
+      const qt = !src.includes('"') ? '"' : !src.includes("'") ? "'" : '"""';
+      const f = [flags.includes('m') ? 're.M' : '', flags.includes('i') ? 're.I' : '', flags.includes('s') ? 're.S' : ''].filter(Boolean).join(' | ');
+      return `import re\n\npattern = re.compile(r${qt}${src}${qt}${f ? ', ' + f : ''})\nfor m in pattern.finditer(text):\n    print(m.group(0))`;
+    }
+    return `grep -oE${flags.includes('i') ? 'i' : ''} '${src.replace(/'/g, `'\\''`)}' file.txt`;
+  }
+
+  return { esc, tokenize, autoType, exampleTokens, merge, wordify, assemble, generate, runRe, evaluate, negatives, subtract, pickSuggested, convert, codeFor, labelFor, FORMATS };
+})();
+
+/* =========================================================
+   App state + UI
+   ========================================================= */
+const $ = id => document.getElementById(id);
+const STORE = 'regexpick_v1';
+const PH_TYPES = [
+  ['digits', 'digits'], ['number', 'number'], ['word', 'word'], ['letters', 'letters'],
+  ['nonspace', 'no spaces'], ['anything', 'anything'], ['custom', 'custom regex']
+];
+const SAMPLE = `2026-12-20 09:14:03 INFO  order=48213 user=alice@example.com total=$45.00 status=paid
+2026-12-20 09:15:41 WARN  order=48214 user=bob.smith@mail.co.uk total=$1,250.99 status=pending
+2026-12-20 09:17:12 INFO  order=48215 user=carol@example.org total=$8.50 status=paid
+2026-12-20 09:21:55 ERROR order=48216 user=dave@example.com total=$0.00 status=failed reason="card declined"
+2026-12-21 10:02:30 INFO  order=48217 user=erin@shop.io total=$312.40 status=paid
+
+Invoice INV-2026-0042 for Acme Corp, due 01/15/2027. Contact: +1 (555) 201-3344
+Server 10.0.4.17 responded in 182ms. Version v2.14.3 deployed by #ops-team.`;
+
+let state = { text: '', marks: { captures: [], excludes: [], placeholders: [] }, flavor: 'js', editing: false };
+let gen = { cands: [], exs: [], notes: [] };
+let negs = [];
+let activeIdx = -1;
+let activeMatches = [];
+let pending = null; // pending selection {s,e}
+
+function load() {
+  try { const d = JSON.parse(localStorage.getItem(STORE) || 'null'); if (d && typeof d.text === 'string') { state.text = d.text; state.marks = d.marks || state.marks; state.flavor = d.flavor || 'js'; } } catch (e) {}
+}
+function save() { try { localStorage.setItem(STORE, JSON.stringify({ text: state.text, marks: state.marks, flavor: state.flavor })); } catch (e) {} }
+
+function escHtml(s) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2200); }
+function short(s, n = 40) { s = s.replace(/\n/g, '⏎'); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+/* ---------- marks ---------- */
+function overlaps(a, b) { return a.s < b.e && b.s < a.e; }
+function inside(a, b) { return a.s >= b.s && a.e <= b.e; }
+function trimRange(r) {
+  let { s, e } = r; const t = state.text;
+  while (s < e && /\s/.test(t[s])) s++;
+  while (e > s && /\s/.test(t[e - 1])) e--;
+  return s < e ? { s, e } : null;
+}
+
+function applyMark(kind, range) {
+  const r = trimRange(range); if (!r) return;
+  const M = state.marks;
+  if (kind === 'capture' || kind === 'add') {
+    if (kind === 'capture') M.captures = [r];
+    else {
+      const model = M.captures.slice().sort((a, b) => a.s - b.s).find(c => !overlaps(c, r));
+      M.captures = M.captures.filter(c => !overlaps(c, r)); M.captures.push(r);
+      if (model) copyStructure(model, r);
+    }
+    M.placeholders = M.placeholders.filter(p => M.captures.some(c => inside(p, c)));
+  } else if (kind === 'exclude') {
+    if (M.captures.some(c => inside(c, r))) { toast('That would exclude a whole example. Select a smaller part.'); return; }
+    M.placeholders = M.placeholders.filter(p => !overlaps(p, r));
+    let nr = { ...r };
+    M.excludes = M.excludes.filter(x => { if (overlaps(x, nr) || x.e === nr.s || x.s === nr.e) { nr = { s: Math.min(x.s, nr.s), e: Math.max(x.e, nr.e) }; return false; } return true; });
+    M.excludes.push(nr);
+  } else if (kind === 'ph') {
+    if (!M.captures.some(c => inside(r, c))) {
+      if (!M.captures.length) { M.captures = [r]; M.placeholders.push(newPh(r)); toast('Captured it as a placeholder. Widen the example to add fixed text around it.'); }
+      else { toast('Placeholders go inside an example. Capture the surrounding text first.'); return; }
+    } else {
+      M.placeholders = M.placeholders.filter(p => !overlaps(p, r));
+      M.excludes = M.excludes.flatMap(x => RP.subtract(x, r));
+      M.placeholders.push(newPh(r));
+    }
+  }
+  if (kind === 'exclude' || kind === 'ph') {
+    // mirror the new mark onto other examples that have no marks of their own yet
+    const src = M.captures.find(c => inside(r, c));
+    if (src) M.captures.filter(o => o !== src && !M.excludes.some(x => overlaps(x, o)) && !M.placeholders.some(p => overlaps(p, o))).forEach(o => copyStructure(src, o));
+  }
+  refresh(true);
+}
+// When a new example is added, copy the first example's exclusions and placeholders onto it
+// by lining up the fixed text between them. Gives up quietly if the text doesn't line up.
+function copyStructure(model, r) {
+  const M = state.marks, t = state.text;
+  const parts = [];
+  M.excludes.forEach(x => { const s = Math.max(x.s, model.s), e = Math.min(x.e, model.e); if (s < e) parts.push({ s, e, kind: 'ex' }); });
+  M.placeholders.forEach(p => { if (inside(p, model)) parts.push({ s: p.s, e: p.e, kind: 'ph', ph: p }); });
+  if (!parts.length) return;
+  parts.sort((a, b) => a.s - b.s);
+  const segs = []; let pos = model.s;
+  for (const p of parts) { if (p.s > pos) segs.push({ kind: 'lit', text: t.slice(pos, p.s) }); segs.push({ ...p, text: t.slice(p.s, p.e) }); pos = p.e; }
+  if (pos < model.e) segs.push({ kind: 'lit', text: t.slice(pos, model.e) });
+  const N = t.slice(r.s, r.e); const out = []; let at = 0;
+  for (let i = 0; i < segs.length; i++) {
+    const sg = segs[i];
+    if (sg.kind === 'ph') {
+      const nxt = segs[i + 1];
+      let end;
+      if (!nxt) end = N.length;
+      else if (nxt.kind === 'ph') return;
+      else { end = i + 1 === segs.length - 1 ? N.length - nxt.text.length : N.indexOf(nxt.text, at + 1); if (end < 0 || end <= at || (i + 1 === segs.length - 1 && !N.endsWith(nxt.text))) return; }
+      out.push({ kind: 'ph', s: r.s + at, e: r.s + end, ph: sg.ph }); at = end;
+    } else {
+      const last = i === segs.length - 1;
+      const idx = last ? N.length - sg.text.length : N.indexOf(sg.text, at);
+      if (idx !== at || (last && idx < at)) return;
+      if (sg.kind === 'ex') out.push({ kind: 'ex', s: r.s + at, e: r.s + at + sg.text.length });
+      at += sg.text.length;
+    }
+  }
+  if (at !== N.length) return;
+  for (const o of out) {
+    if (o.kind === 'ex') M.excludes.push({ s: o.s, e: o.e });
+    else { if (!o.ph.gid) o.ph.gid = 'g' + Math.random().toString(36).slice(2, 8); M.placeholders.push({ s: o.s, e: o.e, type: o.ph.type, name: o.ph.name, custom: o.ph.custom, gid: o.ph.gid }); }
+  }
+}
+function phGroup(i) { const p = state.marks.placeholders[i]; return p.gid ? state.marks.placeholders.filter(q => q.gid === p.gid) : [p]; }
+function newPh(r) { return { s: r.s, e: r.e, type: RP.autoType(state.text.slice(r.s, r.e)), name: '', custom: '' }; }
+
+/* ---------- generation + evaluation ---------- */
+function regenerate() {
+  gen = RP.generate(state.text, state.marks);
+  negs = RP.negatives(state.marks);
+  gen.cands.forEach(c => RP.evaluate(c, state.text, gen.exs, negs));
+  const sug = RP.pickSuggested(gen.cands, gen.exs.length, negs.length);
+  gen.cands.forEach(c => c.suggested = c === sug);
+  activeIdx = sug ? gen.cands.indexOf(sug) : -1;
+  if (sug) { $('re').value = sug.src; $('flags').value = sug.flags; }
+}
+
+function refresh(regen) {
+  if (regen) regenerate();
+  save();
+  hidePop();
+  runActive();
+  renderViewer(); renderMarks(); renderCands();
+}
+
+function runActive() {
+  const src = $('re').value; const flags = $('flags').value.replace(/[^imsu]/g, '');
+  const err = $('reError');
+  if (!src) { activeMatches = []; err.classList.add('hidden'); $('reStatus').textContent = ''; renderMatches(null); return; }
+  const r = RP.runRe(src, flags, state.text);
+  if (r.error) { err.textContent = r.error; err.classList.remove('hidden'); activeMatches = []; $('reStatus').textContent = ''; renderMatches(null); return; }
+  err.classList.add('hidden');
+  activeMatches = r.matches;
+  const n = r.matches.length;
+  $('reStatus').textContent = n === 0 ? 'No matches' : `${n}${r.capped ? '+' : ''} match${n === 1 ? '' : 'es'}`;
+  renderMatches(r);
+}
+
+/* ---------- rendering ---------- */
+function renderViewer() {
+  const t = state.text, v = $('viewer');
+  $('textInfo').textContent = t ? `${t.length.toLocaleString()} characters` : '';
+  if (state.editing || !t) { v.classList.add('hidden'); $('src').classList.remove('hidden'); $('btnEdit').classList.add('hidden'); $('btnDone').classList.toggle('hidden', !t && !state.editing); return; }
+  v.classList.remove('hidden'); $('src').classList.add('hidden'); $('btnEdit').classList.remove('hidden'); $('btnDone').classList.add('hidden');
+  const M = state.marks;
+  const pre = [], post = [], innerEx = [];
+  gen.exs.forEach(x => { if (x.spanS > x.s) pre.push({ s: x.s, e: x.spanS }); if (x.spanE < x.e) post.push({ s: x.spanE, e: x.e }); });
+  M.excludes.forEach(x => M.captures.forEach(c => { const s = Math.max(x.s, c.s), e = Math.min(x.e, c.e); if (s < e) innerEx.push({ s, e }); }));
+  const layers = [
+    ['mk-cap', M.captures], ['mk-neg', negs], ['mk-ex', innerEx], ['mk-ctx', pre.concat(post)], ['mk-ph', M.placeholders]
+  ];
+  const ms = activeMatches.filter(m => m.e > m.s);
+  const pts = new Set([0, t.length]);
+  layers.forEach(([, arr]) => arr.forEach(r => { pts.add(r.s); pts.add(r.e); }));
+  ms.forEach(m => { pts.add(m.s); pts.add(m.e); });
+  const P = [...pts].filter(p => p >= 0 && p <= t.length).sort((a, b) => a - b);
+  let html = '', mi = 0;
+  for (let i = 0; i < P.length - 1; i++) {
+    const s = P[i], e = P[i + 1]; if (s === e) continue;
+    const cls = []; let label = '';
+    for (const [c, arr] of layers) {
+      const hit = arr.find(r => r.s <= s && r.e >= e);
+      if (hit) { cls.push(c); if (c === 'mk-ph' && hit.e === e) { cls.push('ph-end'); label = (PH_TYPES.find(p => p[0] === hit.type) || [0, hit.type])[1] + (hit.name ? ': ' + hit.name : ''); } }
+    }
+    // stronger mark wins for background: ph > ctx > ex > neg > cap
+    while (mi < ms.length && ms[mi].e <= s) mi++;
+    if (mi < ms.length && ms[mi].s <= s && ms[mi].e >= e) { cls.push('hit'); if (ms[mi].s === s) cls.push('hit-start'); }
+    const txt = escHtml(t.slice(s, e));
+    html += cls.length ? `<span class="${cls.join(' ')}"${label ? ` data-label="${escHtml(label)}"` : ''}>${txt}</span>` : txt;
+  }
+  v.innerHTML = html;
+}
+
+function renderMarks() {
+  const M = state.marks, t = state.text, el = $('marks');
+  if (!t) { el.innerHTML = '<p class="text-slate-400">Paste some text first, or load the sample.</p>'; return; }
+  if (!M.captures.length && !M.excludes.length) { el.innerHTML = '<p class="text-slate-500">Select the part of the text you want to match, then press <b>Capture</b>. Copying a selection does the same.</p>'; return; }
+  const row = (cls, txt, kind, i, extra = '') => `<div class="flex items-center gap-2"><span class="mono text-xs px-1.5 py-0.5 rounded ${cls} truncate max-w-[60%]" title="${escHtml(txt)}">${escHtml(short(txt, 60))}</span>${extra}<button class="ml-auto text-slate-400 hover:text-rose-600 text-xs" data-del="${kind}:${i}" aria-label="Remove">✕</button></div>`;
+  let h = '';
+  if (M.captures.length) {
+    h += `<div><div class="text-xs font-semibold text-slate-500 mb-1">${M.captures.length > 1 ? 'Examples' : 'Example'} to match</div><div class="space-y-1">`;
+    M.captures.forEach((c, i) => { const x = gen.exs.find(x => x.s === c.s && x.e === c.e); h += row('mk-cap', t.slice(c.s, c.e), 'cap', i); });
+    h += '</div>';
+    if (M.captures.length === 1) h += '<p class="text-xs text-slate-400 mt-1">Select another similar bit and press <b>+ Example</b> to teach it what can change.</p>';
+    h += '</div>';
+  }
+  const inner = [], outer = [];
+  M.excludes.forEach((x, i) => (M.captures.some(c => overlaps(c, x)) ? inner : outer).push([x, i]));
+  if (inner.length) {
+    h += '<div><div class="text-xs font-semibold text-slate-500 mb-1">Left out of the match</div><div class="space-y-1">';
+    inner.forEach(([x, i]) => {
+      const ex = gen.exs.find(e => x.s < e.e && x.e > e.s);
+      const what = ex && (x.e <= ex.spanS || x.s >= ex.spanE) ? 'context: must be there' : 'matched, not captured';
+      h += row('mk-ex', t.slice(x.s, x.e), 'ex', i, `<span class="text-xs text-slate-400">${what}</span>`);
+    });
+    h += '</div></div>';
+  }
+  if (outer.length) {
+    h += '<div><div class="text-xs font-semibold text-slate-500 mb-1">Must not match</div><div class="space-y-1">';
+    outer.forEach(([x, i]) => h += row('mk-neg', t.slice(x.s, x.e), 'ex', i));
+    h += '</div></div>';
+  }
+  if (M.placeholders.length) {
+    h += '<div><div class="text-xs font-semibold text-slate-500 mb-1">Placeholders (capture groups)</div><div class="space-y-2">';
+    const seenG = new Set();
+    M.placeholders.forEach((p, i) => {
+      if (p.gid) { if (seenG.has(p.gid)) return; seenG.add(p.gid); }
+      const opts = PH_TYPES.map(([v, l]) => `<option value="${v}"${p.type === v ? ' selected' : ''}>${l}</option>`).join('');
+      h += `<div class="border rounded-lg p-2 space-y-1">
+        <div class="flex items-center gap-2"><span class="mono text-xs px-1.5 py-0.5 rounded mk-ph truncate max-w-[40%]" title="${escHtml(t.slice(p.s, p.e))}">${escHtml(short(t.slice(p.s, p.e), 30))}</span>
+          <span class="text-xs text-slate-400">→</span>
+          <select class="text-xs border rounded px-1 py-0.5 bg-white" data-phtype="${i}" aria-label="Placeholder type">${opts}</select>
+          <input class="text-xs border rounded px-1.5 py-0.5 w-24 mono" data-phname="${i}" placeholder="group name" value="${escHtml(p.name || '')}" aria-label="Group name">
+          <button class="ml-auto text-slate-400 hover:text-rose-600 text-xs" data-del="ph:${i}" aria-label="Remove">✕</button></div>
+        ${p.type === 'custom' ? `<input class="text-xs border rounded px-1.5 py-0.5 w-full mono" data-phcustom="${i}" placeholder="your regex for this part, e.g. [A-Z]{3}" value="${escHtml(p.custom || '')}">` : ''}
+      </div>`;
+    });
+    h += '</div></div>';
+  }
+  el.innerHTML = h;
+}
+
+function renderCands() {
+  const el = $('cands'), notes = $('notes');
+  notes.innerHTML = gen.notes.map(n => `<div class="mx-3 mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-2 py-1.5">${escHtml(n)}</div>`).join('');
+  if (!gen.cands.length) {
+    el.innerHTML = `<div class="text-sm text-slate-500 py-6 text-center">${state.text ? 'Select some text on the left and press <b>Capture</b>.<br><span class="text-xs text-slate-400">Or just copy it with Ctrl/Cmd+C.</span>' : 'Paste text on the left to get started.'}</div>`;
+    return;
+  }
+  const nEx = gen.exs.length;
+  el.innerHTML = gen.cands.map((c, i) => {
+    const conv = RP.convert(c.src, state.flavor);
+    const okEx = c.hits === nEx;
+    const badges = [];
+    if (c.error) badges.push(`<span class="text-rose-600">error</span>`);
+    else {
+      badges.push(okEx ? `<span class="text-emerald-700">✓ ${nEx > 1 ? 'all ' + nEx + ' examples' : 'your example'}</span>` : `<span class="text-amber-700">matches ${c.hits} of ${nEx} examples</span>`);
+      if (negs.length) badges.push(c.negHits ? `<span class="text-rose-600">✗ hits ${c.negHits} excluded</span>` : `<span class="text-emerald-700">✓ avoids excluded</span>`);
+      badges.push(`<span class="text-slate-500">${c.count}${c.capped ? '+' : ''} match${c.count === 1 ? '' : 'es'} in text</span>`);
+    }
+    const shown = conv.src === null ? `<div class="text-xs text-slate-400 italic">${escHtml(conv.why)}</div>`
+      : `<code class="mono text-[13px] break-all text-slate-900">${state.flavor === 'js' ? '<span class="text-slate-400">/</span>' : ''}${escHtml(conv.src)}${state.flavor === 'js' ? `<span class="text-slate-400">/g${c.flags}</span>` : ''}</code>`;
+    const cnotes = conv.src !== null && conv.notes.length ? `<div class="text-[11px] text-amber-700 mt-1">${conv.notes.map(escHtml).join(' ')}</div>` : '';
+    return `<div class="cand border rounded-lg p-2 cursor-pointer hover:border-indigo-300 ${i === activeIdx ? 'active' : ''}" data-idx="${i}">
+      <div class="flex items-center gap-2">
+        <span class="text-sm font-medium">${escHtml(c.label)}</span>
+        ${c.suggested ? '<span class="text-[10px] uppercase tracking-wide bg-indigo-600 text-white rounded px-1.5 py-0.5">Suggested</span>' : ''}
+        <div class="ml-auto flex gap-1">
+          <button class="text-xs px-2 py-0.5 rounded border hover:bg-slate-50 disabled:opacity-40" data-copy="${i}" ${conv.src === null ? 'disabled' : ''}>Copy</button>
+          <button class="text-xs px-2 py-0.5 rounded border hover:bg-slate-50 disabled:opacity-40" data-code="${i}" title="Copy as code" ${conv.src === null ? 'disabled' : ''}>&lt;/&gt;</button>
+        </div>
+      </div>
+      <div class="text-xs text-slate-500 mb-1">${escHtml(c.desc)}</div>
+      ${shown}${cnotes}
+      <div class="text-[11px] mt-1 flex flex-wrap gap-x-3">${badges.join('')}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderMatches(r) {
+  const el = $('matches');
+  if (!r) { el.innerHTML = ''; return; }
+  if (!r.matches.length) { el.innerHTML = '<p class="text-xs text-slate-400">Nothing in your text matches this pattern.</p>'; return; }
+  const ms = r.matches.slice(0, 100);
+  const nG = ms[0].groups.length;
+  const names = ms[0].named ? Object.keys(ms[0].named) : [];
+  const nameOf = gi => { if (!ms[0].named || !ms[0].indices || !ms[0].indices.groups) return ''; return names.find(n => { const a = ms[0].indices.groups[n], b = ms[0].indices[gi + 1]; return a && b && a[0] === b[0] && a[1] === b[1] && ms[0].named[n] === ms[0].groups[gi]; }) || ''; };
+  const heads = Array.from({ length: Math.min(nG, 6) }, (_, gi) => { const n = nameOf(gi); return `<th class="text-left font-medium px-2 py-1">${n ? escHtml(n) : 'group ' + (gi + 1)}</th>`; }).join('');
+  el.innerHTML = `<div class="overflow-auto max-h-80 border rounded-lg"><table class="w-full text-xs mono"><thead class="bg-slate-50 text-slate-500 sticky top-0"><tr><th class="text-left font-medium px-2 py-1 w-8">#</th><th class="text-left font-medium px-2 py-1">match</th>${heads}</tr></thead><tbody>` +
+    ms.map((m, i) => `<tr class="border-t hover:bg-amber-50 cursor-pointer" data-jump="${m.s}"><td class="px-2 py-1 text-slate-400">${i + 1}</td><td class="px-2 py-1 break-all">${escHtml(short(m.text, 80)) || '<span class="text-slate-400">(empty)</span>'}</td>${m.groups.slice(0, 6).map(g => `<td class="px-2 py-1 break-all">${g === undefined ? '<span class="text-slate-300">-</span>' : escHtml(short(g, 40))}</td>`).join('')}</tr>`).join('') +
+    `</tbody></table></div>${r.matches.length > 100 ? `<p class="text-xs text-slate-400 mt-1">Showing the first 100 of ${r.matches.length}${r.capped ? '+' : ''}.</p>` : ''}`;
+}
+
+/* ---------- selection popover ---------- */
+function selOffsets() {
+  const sel = window.getSelection(); if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+  const r = sel.getRangeAt(0); const v = $('viewer');
+  if (!v.contains(r.startContainer) || !v.contains(r.endContainer)) return null;
+  const pre = document.createRange(); pre.selectNodeContents(v); pre.setEnd(r.startContainer, r.startOffset);
+  const s = pre.toString().length; const e = s + r.toString().length;
+  return e > s ? { s, e } : null;
+}
+function showPop() {
+  const o = selOffsets(); if (!o) { hidePop(); return; }
+  pending = o;
+  const pop = $('pop');
+  pop.querySelector('[data-act="add"]').classList.toggle('hidden', !state.marks.captures.length);
+  pop.classList.remove('hidden');
+  let rect = { left: 20, bottom: 20, top: 0 };
+  try { rect = window.getSelection().getRangeAt(0).getBoundingClientRect(); } catch (e) {}
+  const pw = pop.offsetWidth || 320;
+  const left = Math.max(8, Math.min(window.scrollX + rect.left, window.scrollX + document.documentElement.clientWidth - pw - 8));
+  pop.style.left = left + 'px';
+  pop.style.top = (window.scrollY + rect.bottom + 6) + 'px';
+}
+function hidePop() { $('pop').classList.add('hidden'); pending = null; }
+function act(kind) {
+  const r = pending || selOffsets(); if (!r) return;
+  window.getSelection().removeAllRanges();
+  applyMark(kind, r);
+}
+
+/* ---------- clipboard ---------- */
+function copyText(s) {
+  if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(s).then(() => toast('Copied'), () => fallbackCopy(s));
+  fallbackCopy(s);
+}
+function fallbackCopy(s) {
+  const ta = document.createElement('textarea'); ta.value = s; ta.setAttribute('data-internal', '1'); ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Copy failed. Select the pattern and copy it by hand.'); } ta.remove();
+}
+
+/* ---------- events ---------- */
+function setText(t) {
+  if (t !== state.text) { state.text = t; state.marks = { captures: [], excludes: [], placeholders: [] }; $('re').value = ''; $('flags').value = ''; }
+}
+function finishEditing() { setText($('src').value); state.editing = false; refresh(true); }
+
+function init() {
+  load();
+  $('flavor').value = state.flavor;
+  $('src').value = state.text;
+
+  $('src').addEventListener('paste', () => { const wasEmpty = !$('src').value; setTimeout(() => { if (wasEmpty && $('src').value.trim()) { finishEditing(); toast('Now select the part you want to match.'); } }, 0); });
+  $('btnEdit').onclick = () => { state.editing = true; $('src').value = state.text; renderViewer(); $('src').focus(); };
+  $('btnDone').onclick = finishEditing;
+  $('btnSample').onclick = () => {
+    setText(SAMPLE); state.editing = false; $('src').value = SAMPLE;
+    // demo: capture the first email and add a second example
+    const a = SAMPLE.indexOf('alice@example.com'), b = SAMPLE.indexOf('carol@example.org');
+    state.marks.captures = [{ s: a, e: a + 17 }, { s: b, e: b + 17 }];
+    refresh(true); toast('Sample loaded with two example emails picked. Try selecting something else.');
+  };
+  $('btnClearMarks').onclick = () => { state.marks = { captures: [], excludes: [], placeholders: [] }; $('re').value = ''; $('flags').value = ''; refresh(true); };
+
+  const v = $('viewer');
+  v.addEventListener('mouseup', () => setTimeout(showPop, 0));
+  v.addEventListener('touchend', () => setTimeout(showPop, 50));
+  v.addEventListener('keyup', e => { if (e.shiftKey) showPop(); });
+  $('pop').addEventListener('mousedown', e => e.preventDefault());
+  $('pop').addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) act(b.dataset.act); });
+  document.addEventListener('mousedown', e => { if (!e.target.closest('#pop') && !e.target.closest('#viewer')) hidePop(); });
+  document.addEventListener('keydown', e => {
+    if ($('pop').classList.contains('hidden') || e.metaKey || e.ctrlKey || e.altKey) { if (e.key === 'Escape') hidePop(); return; }
+    const k = e.key.toLowerCase();
+    const map = { c: 'capture', a: 'add', x: 'exclude', p: 'ph' };
+    if (map[k] && !(k === 'a' && !state.marks.captures.length)) { e.preventDefault(); act(map[k]); }
+    else if (e.key === 'Escape') hidePop();
+  });
+
+  // Copying a selection captures it
+  document.addEventListener('copy', e => {
+    const tgt = e.target;
+    if (tgt && tgt.getAttribute && tgt.getAttribute('data-internal')) return;
+    if (tgt === $('src') || (tgt && tgt.closest && tgt.closest('#src'))) {
+      const ta = $('src'); const s = ta.selectionStart, en = ta.selectionEnd;
+      if (en > s) { setText(ta.value); state.editing = false; const r = { s, e: en }; setTimeout(() => { applyMark('capture', r); toast('Captured. Suggestions are on the right.'); }, 0); }
+      return;
+    }
+    const o = selOffsets();
+    if (o) setTimeout(() => { applyMark('capture', o); toast('Captured. Suggestions are on the right.'); }, 0);
+  });
+
+  $('marks').addEventListener('click', e => {
+    const d = e.target.closest('[data-del]'); if (!d) return;
+    const [kind, i] = d.dataset.del.split(':'); const M = state.marks;
+    if (kind === 'cap') { M.captures.splice(+i, 1); M.placeholders = M.placeholders.filter(p => M.captures.some(c => inside(p, c))); }
+    if (kind === 'ex') M.excludes.splice(+i, 1);
+    if (kind === 'ph') { const g = phGroup(+i); M.placeholders = M.placeholders.filter(p => !g.includes(p)); }
+    refresh(true);
+  });
+  $('marks').addEventListener('change', e => {
+    const t = e.target;
+    if (t.dataset.phtype !== undefined) { phGroup(+t.dataset.phtype).forEach(p => p.type = t.value); refresh(true); }
+    if (t.dataset.phname !== undefined) {
+      let n = t.value.trim().replace(/[^A-Za-z0-9_]/g, '_'); if (/^\d/.test(n)) n = '_' + n;
+      const grp = phGroup(+t.dataset.phname);
+      if (n && state.marks.placeholders.some(p => !grp.includes(p) && p.name === n)) { toast('Each group name must be different.'); n = ''; }
+      grp.forEach(p => p.name = n); refresh(true);
+    }
+    if (t.dataset.phcustom !== undefined) {
+      try { new RegExp(t.value); phGroup(+t.dataset.phcustom).forEach(p => p.custom = t.value); refresh(true); }
+      catch (err) { toast('That custom regex is not valid: ' + err.message.replace(/^Invalid regular expression: /, '')); }
+    }
+  });
+
+  $('cands').addEventListener('click', e => {
+    const cp = e.target.closest('[data-copy]'), cd = e.target.closest('[data-code]');
+    if (cp || cd) {
+      const c = gen.cands[+(cp || cd).dataset[cp ? 'copy' : 'code']]; const conv = RP.convert(c.src, state.flavor);
+      if (conv.src !== null) copyText(cp ? conv.src : RP.codeFor(conv.src, c.flags, state.flavor));
+      return;
+    }
+    const card = e.target.closest('[data-idx]'); if (!card) return;
+    activeIdx = +card.dataset.idx; const c = gen.cands[activeIdx];
+    $('re').value = c.src; $('flags').value = c.flags;
+    refresh(false);
+  });
+  $('flavor').onchange = e => { state.flavor = e.target.value; save(); renderCands(); };
+
+  let deb;
+  const onRe = () => { clearTimeout(deb); deb = setTimeout(() => { const c = gen.cands[activeIdx]; if (c && (c.src !== $('re').value || c.flags !== $('flags').value)) activeIdx = -1; runActive(); renderViewer(); renderCands(); }, 150); };
+  $('re').addEventListener('input', onRe); $('flags').addEventListener('input', onRe);
+  $('matches').addEventListener('click', e => {
+    const tr = e.target.closest('[data-jump]'); if (!tr) return;
+    const sp = [...$('viewer').querySelectorAll('.hit-start')].find((_, i) => activeMatches.filter(m => m.e > m.s)[i] && activeMatches.filter(m => m.e > m.s)[i].s === +tr.dataset.jump);
+    if (sp && sp.scrollIntoView) sp.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
+
+  state.editing = !state.text;
+  refresh(true);
+}
+window.RP = RP;
+init();
+</script>
+</body>
+</html>
