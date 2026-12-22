@@ -38,7 +38,7 @@
       </div>
     </div>
     <ol class="hidden md:flex items-center gap-4 ml-6 text-xs text-slate-500">
-      <li><span class="font-semibold text-slate-700">1</span> Paste text</li>
+      <li><span class="font-semibold text-slate-700">1</span> Paste text or upload files</li>
       <li><span class="font-semibold text-slate-700">2</span> Select a part and press <kbd>C</kbd> (or just copy it)</li>
       <li><span class="font-semibold text-slate-700">3</span> Leave bits out <kbd>X</kbd> or swap in placeholders <kbd>P</kbd></li>
       <li><span class="font-semibold text-slate-700">4</span> Pick a pattern</li>
@@ -50,7 +50,8 @@
 <main class="max-w-7xl mx-auto px-4 py-4 grid lg:grid-cols-2 gap-4">
   <!-- LEFT: text -->
   <section class="space-y-4 min-w-0">
-    <div class="bg-white rounded-xl border shadow-sm">
+    <div id="textPanel" class="bg-white rounded-xl border shadow-sm">
+      <div id="tabs" class="flex flex-wrap items-end gap-1 px-2 pt-2 bg-slate-50 rounded-t-xl border-b"></div>
       <div class="flex items-center gap-2 px-3 py-2 border-b">
         <h2 class="font-semibold text-sm">Your text</h2>
         <span id="textInfo" class="text-xs text-slate-400"></span>
@@ -61,7 +62,7 @@
           <button id="btnClearMarks" class="text-xs px-2 py-1 rounded border hover:bg-slate-50">Clear marks</button>
         </div>
       </div>
-      <textarea id="src" spellcheck="false" class="mono text-sm w-full h-80 p-3 outline-none resize-y hidden" placeholder="Paste your text here: logs, a CSV, an email, HTML, anything.&#10;&#10;Then select the part you want a regex for."></textarea>
+      <textarea id="src" spellcheck="false" class="mono text-sm w-full h-80 p-3 outline-none resize-y hidden" placeholder="Paste your text here: logs, a CSV, an email, HTML, anything. Or drop text files here.&#10;&#10;Then select the part you want a regex for. Add more texts with + Text or Upload files to give it more examples."></textarea>
       <div id="viewer" class="mono text-sm p-3 min-h-[20rem] max-h-[34rem] overflow-auto select-text cursor-text" tabindex="0" aria-label="Your text. Select a part to build a regex."></div>
       <div class="px-3 py-2 border-t text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
         <span><span class="mk-cap px-1">example</span> what you want to match</span>
@@ -128,7 +129,7 @@
 <div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-sm px-3 py-2 rounded-lg shadow-lg"></div>
 
 <footer class="max-w-7xl mx-auto px-4 pb-8 text-xs text-slate-400">
-  Tips: copying a selection (Ctrl/Cmd+C) captures it straight away. Exclude a part at the start or end of an example to turn it into context (lookbehind/lookahead). Exclude text outside your examples to say "don't match this".
+  Tips: copying a selection (Ctrl/Cmd+C) captures it straight away. Exclude a part at the start or end of an example to turn it into context (lookbehind/lookahead). Exclude text outside your examples to say "don't match this". Add more texts or files to pick examples from several sources: suggestions are checked against all of them.
 </footer>
 
 <script>
@@ -449,8 +450,8 @@ const RP = (() => {
     return r;
   }
 
-  function evaluate(c, text, exs, negs) {
-    const r = runRe(c.src, c.flags, text);
+  function evaluate(c, text, exs, negs, runner) {
+    const r = runner ? runner(c.src, c.flags) : runRe(c.src, c.flags, text);
     c.error = r.error || null; c.count = r.matches.length; c.capped = r.capped;
     c.hits = exs.filter(x => r.matches.some(m => m.s <= x.spanS && m.e >= x.spanE && (m.e - m.s) <= (x.e - x.s) + 80)).length;
     c.negHits = negs.filter(n => r.matches.some(m => m.e > m.s && m.s < n.e && m.e > n.s)).length;
@@ -582,43 +583,61 @@ const RP = (() => {
    ========================================================= */
 const $ = id => document.getElementById(id);
 const STORE = 'regexpick_v1';
+const SEP = '\n\u2063\n'; // joins texts for generation; matches never cross it
+const MAX_FILE = 5 * 1024 * 1024;
 const PH_TYPES = [
   ['digits', 'digits'], ['number', 'number'], ['word', 'word'], ['letters', 'letters'],
   ['nonspace', 'no spaces'], ['anything', 'anything'], ['custom', 'custom regex']
 ];
-const SAMPLE = `2026-12-20 09:14:03 INFO  order=48213 user=alice@example.com total=$45.00 status=paid
+const SAMPLE_LOG = `2026-12-20 09:14:03 INFO  order=48213 user=alice@example.com total=$45.00 status=paid
 2026-12-20 09:15:41 WARN  order=48214 user=bob.smith@mail.co.uk total=$1,250.99 status=pending
 2026-12-20 09:17:12 INFO  order=48215 user=carol@example.org total=$8.50 status=paid
 2026-12-20 09:21:55 ERROR order=48216 user=dave@example.com total=$0.00 status=failed reason="card declined"
-2026-12-21 10:02:30 INFO  order=48217 user=erin@shop.io total=$312.40 status=paid
-
-Invoice INV-2026-0042 for Acme Corp, due 01/15/2027. Contact: +1 (555) 201-3344
+2026-12-21 10:02:30 INFO  order=48217 user=erin@shop.io total=$312.40 status=paid`;
+const SAMPLE_NOTES = `Invoice INV-2026-0042 for Acme Corp, due 01/15/2027. Contact: +1 (555) 201-3344
+Questions go to billing.team@acme-corp.com or ops@acme-corp.com.
 Server 10.0.4.17 responded in 182ms. Version v2.14.3 deployed by #ops-team.`;
 
-let state = { text: '', marks: { captures: [], excludes: [], placeholders: [] }, flavor: 'js', editing: false };
+const newId = () => 'd' + Math.random().toString(36).slice(2, 9);
+const emptyMarks = () => ({ captures: [], excludes: [], placeholders: [] });
+let state = { docs: [{ id: newId(), name: 'Text 1', text: '' }], active: 0, marks: emptyMarks(), flavor: 'js', editing: false };
 let gen = { cands: [], exs: [], notes: [] };
+let comb = { text: '', offs: {} };
 let negs = [];
 let activeIdx = -1;
-let activeMatches = [];
-let pending = null; // pending selection {s,e}
+let allMatches = [];   // { doc, s, e, text, groups, named, indices } with local offsets
+let pending = null;    // pending selection {s,e}
+
+const doc = () => state.docs[state.active];
+const docById = id => state.docs.find(d => d.id === id);
+const docText = id => (docById(id) || { text: '' }).text;
+const multiDoc = () => state.docs.length > 1;
 
 function load() {
-  try { const d = JSON.parse(localStorage.getItem(STORE) || 'null'); if (d && typeof d.text === 'string') { state.text = d.text; state.marks = d.marks || state.marks; state.flavor = d.flavor || 'js'; } } catch (e) {}
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE) || 'null'); if (!d) return;
+    if (Array.isArray(d.docs) && d.docs.length) { state.docs = d.docs; state.marks = d.marks || emptyMarks(); state.active = Math.min(d.active || 0, d.docs.length - 1); }
+    else if (typeof d.text === 'string') { // older single-text save
+      const id = newId(); state.docs = [{ id, name: 'Text 1', text: d.text }];
+      const m = d.marks || emptyMarks(); ['captures', 'excludes', 'placeholders'].forEach(k => (m[k] || []).forEach(r => r.doc = id)); state.marks = m;
+    }
+    state.flavor = d.flavor || 'js';
+  } catch (e) {}
 }
-function save() { try { localStorage.setItem(STORE, JSON.stringify({ text: state.text, marks: state.marks, flavor: state.flavor })); } catch (e) {} }
+function save() { try { localStorage.setItem(STORE, JSON.stringify({ docs: state.docs, active: state.active, marks: state.marks, flavor: state.flavor })); } catch (e) {} }
 
 function escHtml(s) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2200); }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2600); }
 function short(s, n = 40) { s = s.replace(/\n/g, '⏎'); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
-/* ---------- marks ---------- */
-function overlaps(a, b) { return a.s < b.e && b.s < a.e; }
-function inside(a, b) { return a.s >= b.s && a.e <= b.e; }
+/* ---------- marks (offsets are local to their text; r.doc names the text) ---------- */
+function overlaps(a, b) { return a.doc === b.doc && a.s < b.e && b.s < a.e; }
+function inside(a, b) { return a.doc === b.doc && a.s >= b.s && a.e <= b.e; }
 function trimRange(r) {
-  let { s, e } = r; const t = state.text;
+  let { s, e } = r; const t = docText(r.doc);
   while (s < e && /\s/.test(t[s])) s++;
   while (e > s && /\s/.test(t[e - 1])) e--;
-  return s < e ? { s, e } : null;
+  return s < e ? { doc: r.doc, s, e } : null;
 }
 
 function applyMark(kind, range) {
@@ -627,7 +646,7 @@ function applyMark(kind, range) {
   if (kind === 'capture' || kind === 'add') {
     if (kind === 'capture') M.captures = [r];
     else {
-      const model = M.captures.slice().sort((a, b) => a.s - b.s).find(c => !overlaps(c, r));
+      const model = sortCaps(M.captures).find(c => !overlaps(c, r));
       M.captures = M.captures.filter(c => !overlaps(c, r)); M.captures.push(r);
       if (model) copyStructure(model, r);
     }
@@ -636,7 +655,7 @@ function applyMark(kind, range) {
     if (M.captures.some(c => inside(c, r))) { toast('That would exclude a whole example. Select a smaller part.'); return; }
     M.placeholders = M.placeholders.filter(p => !overlaps(p, r));
     let nr = { ...r };
-    M.excludes = M.excludes.filter(x => { if (overlaps(x, nr) || x.e === nr.s || x.s === nr.e) { nr = { s: Math.min(x.s, nr.s), e: Math.max(x.e, nr.e) }; return false; } return true; });
+    M.excludes = M.excludes.filter(x => { if (overlaps(x, nr) || (x.doc === nr.doc && (x.e === nr.s || x.s === nr.e))) { nr = { doc: nr.doc, s: Math.min(x.s, nr.s), e: Math.max(x.e, nr.e) }; return false; } return true; });
     M.excludes.push(nr);
   } else if (kind === 'ph') {
     if (!M.captures.some(c => inside(r, c))) {
@@ -644,7 +663,7 @@ function applyMark(kind, range) {
       else { toast('Placeholders go inside an example. Capture the surrounding text first.'); return; }
     } else {
       M.placeholders = M.placeholders.filter(p => !overlaps(p, r));
-      M.excludes = M.excludes.flatMap(x => RP.subtract(x, r));
+      M.excludes = M.excludes.flatMap(x => x.doc === r.doc ? RP.subtract(x, r) : [x]);
       M.placeholders.push(newPh(r));
     }
   }
@@ -655,19 +674,21 @@ function applyMark(kind, range) {
   }
   refresh(true);
 }
-// When a new example is added, copy the first example's exclusions and placeholders onto it
-// by lining up the fixed text between them. Gives up quietly if the text doesn't line up.
+function sortCaps(caps) { const order = id => state.docs.findIndex(d => d.id === id); return caps.slice().sort((a, b) => order(a.doc) - order(b.doc) || a.s - b.s); }
+
+// Copy an example's exclusions and placeholders onto another example by lining up
+// the fixed text between them. Gives up quietly if the text doesn't line up.
 function copyStructure(model, r) {
-  const M = state.marks, t = state.text;
+  const M = state.marks, t = docText(model.doc);
   const parts = [];
-  M.excludes.forEach(x => { const s = Math.max(x.s, model.s), e = Math.min(x.e, model.e); if (s < e) parts.push({ s, e, kind: 'ex' }); });
+  M.excludes.forEach(x => { if (x.doc !== model.doc) return; const s = Math.max(x.s, model.s), e = Math.min(x.e, model.e); if (s < e) parts.push({ s, e, kind: 'ex' }); });
   M.placeholders.forEach(p => { if (inside(p, model)) parts.push({ s: p.s, e: p.e, kind: 'ph', ph: p }); });
   if (!parts.length) return;
   parts.sort((a, b) => a.s - b.s);
   const segs = []; let pos = model.s;
   for (const p of parts) { if (p.s > pos) segs.push({ kind: 'lit', text: t.slice(pos, p.s) }); segs.push({ ...p, text: t.slice(p.s, p.e) }); pos = p.e; }
   if (pos < model.e) segs.push({ kind: 'lit', text: t.slice(pos, model.e) });
-  const N = t.slice(r.s, r.e); const out = []; let at = 0;
+  const N = docText(r.doc).slice(r.s, r.e); const out = []; let at = 0;
   for (let i = 0; i < segs.length; i++) {
     const sg = segs[i];
     if (sg.kind === 'ph') {
@@ -687,18 +708,42 @@ function copyStructure(model, r) {
   }
   if (at !== N.length) return;
   for (const o of out) {
-    if (o.kind === 'ex') M.excludes.push({ s: o.s, e: o.e });
-    else { if (!o.ph.gid) o.ph.gid = 'g' + Math.random().toString(36).slice(2, 8); M.placeholders.push({ s: o.s, e: o.e, type: o.ph.type, name: o.ph.name, custom: o.ph.custom, gid: o.ph.gid }); }
+    if (o.kind === 'ex') M.excludes.push({ doc: r.doc, s: o.s, e: o.e });
+    else { if (!o.ph.gid) o.ph.gid = 'g' + Math.random().toString(36).slice(2, 8); M.placeholders.push({ doc: r.doc, s: o.s, e: o.e, type: o.ph.type, name: o.ph.name, custom: o.ph.custom, gid: o.ph.gid }); }
   }
 }
 function phGroup(i) { const p = state.marks.placeholders[i]; return p.gid ? state.marks.placeholders.filter(q => q.gid === p.gid) : [p]; }
-function newPh(r) { return { s: r.s, e: r.e, type: RP.autoType(state.text.slice(r.s, r.e)), name: '', custom: '' }; }
+function newPh(r) { return { doc: r.doc, s: r.s, e: r.e, type: RP.autoType(docText(r.doc).slice(r.s, r.e)), name: '', custom: '' }; }
 
-/* ---------- generation + evaluation ---------- */
+/* ---------- generation + evaluation across every text ---------- */
+function combine() {
+  let text = '', off = 0; const offs = {};
+  state.docs.forEach((d, i) => { if (i) { text += SEP; off += SEP.length; } offs[d.id] = off; text += d.text; off += d.text.length; });
+  return { text, offs };
+}
+const toGlobal = r => ({ ...r, s: r.s + comb.offs[r.doc], e: r.e + comb.offs[r.doc] });
+function toLocal(r) {
+  for (const d of state.docs) { const o = comb.offs[d.id]; if (r.s >= o && r.e <= o + d.text.length) return { ...r, doc: d.id, s: r.s - o, e: r.e - o }; }
+  return null;
+}
+function runAll(src, flags) {
+  const out = []; let error = null, capped = false;
+  for (const d of state.docs) {
+    const r = RP.runRe(src, flags, d.text);
+    if (r.error) { error = r.error; break; }
+    r.matches.forEach(m => out.push({ ...m, doc: d.id }));
+    if (r.capped) capped = true;
+  }
+  return { error, matches: out, capped };
+}
 function regenerate() {
-  gen = RP.generate(state.text, state.marks);
-  negs = RP.negatives(state.marks);
-  gen.cands.forEach(c => RP.evaluate(c, state.text, gen.exs, negs));
+  comb = combine();
+  const M = state.marks;
+  const gm = { captures: sortCaps(M.captures).map(toGlobal), excludes: M.excludes.map(toGlobal), placeholders: M.placeholders.map(toGlobal) };
+  gen = RP.generate(comb.text, gm);
+  negs = RP.negatives(gm);
+  const runner = (src, flags) => { const r = runAll(src, flags); return { error: r.error, capped: r.capped, matches: r.matches.map(toGlobal) }; };
+  gen.cands.forEach(c => RP.evaluate(c, comb.text, gen.exs, negs, runner));
   const sug = RP.pickSuggested(gen.cands, gen.exs.length, negs.length);
   gen.cands.forEach(c => c.suggested = c === sug);
   activeIdx = sug ? gen.cands.indexOf(sug) : -1;
@@ -706,40 +751,53 @@ function regenerate() {
 }
 
 function refresh(regen) {
-  if (regen) regenerate();
+  if (regen) regenerate(); else comb = combine();
   save();
   hidePop();
   runActive();
-  renderViewer(); renderMarks(); renderCands();
+  renderTabs(); renderViewer(); renderMarks(); renderCands();
 }
 
 function runActive() {
   const src = $('re').value; const flags = $('flags').value.replace(/[^imsu]/g, '');
   const err = $('reError');
-  if (!src) { activeMatches = []; err.classList.add('hidden'); $('reStatus').textContent = ''; renderMatches(null); return; }
-  const r = RP.runRe(src, flags, state.text);
-  if (r.error) { err.textContent = r.error; err.classList.remove('hidden'); activeMatches = []; $('reStatus').textContent = ''; renderMatches(null); return; }
+  if (!src) { allMatches = []; err.classList.add('hidden'); $('reStatus').textContent = ''; renderMatches(null); return; }
+  const r = runAll(src, flags);
+  if (r.error) { err.textContent = r.error; err.classList.remove('hidden'); allMatches = []; $('reStatus').textContent = ''; renderMatches(null); return; }
   err.classList.add('hidden');
-  activeMatches = r.matches;
+  allMatches = r.matches;
   const n = r.matches.length;
-  $('reStatus').textContent = n === 0 ? 'No matches' : `${n}${r.capped ? '+' : ''} match${n === 1 ? '' : 'es'}`;
+  const inDocs = multiDoc() ? ` across ${new Set(r.matches.map(m => m.doc)).size} of ${state.docs.length} texts` : '';
+  $('reStatus').textContent = n === 0 ? 'No matches' : `${n}${r.capped ? '+' : ''} match${n === 1 ? '' : 'es'}${inDocs}`;
   renderMatches(r);
 }
 
 /* ---------- rendering ---------- */
+function renderTabs() {
+  const counts = {}; allMatches.forEach(m => counts[m.doc] = (counts[m.doc] || 0) + 1);
+  const exCount = {}; state.marks.captures.forEach(c => exCount[c.doc] = (exCount[c.doc] || 0) + 1);
+  $('tabs').innerHTML = state.docs.map((d, i) => `<div class="group flex items-center rounded-t-lg border border-b-0 ${i === state.active ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}">
+      <button class="pl-2.5 pr-1 py-1 text-xs max-w-[11rem] truncate" data-tab="${i}" title="${escHtml(d.name)}">${escHtml(d.name)}${exCount[d.id] ? ' <span class="text-sky-600">●</span>' : ''}${counts[d.id] ? ` <span class="text-amber-600">${counts[d.id]}</span>` : ''}</button>
+      <button class="px-1.5 py-1 text-xs text-slate-400 hover:text-rose-600" data-closetab="${i}" aria-label="Remove ${escHtml(d.name)}">✕</button>
+    </div>`).join('') +
+    `<button id="btnAddText" class="px-2 py-1 text-xs text-indigo-700 hover:bg-indigo-50 rounded-t-lg">+ Text</button>
+     <label class="px-2 py-1 text-xs text-indigo-700 hover:bg-indigo-50 rounded-t-lg cursor-pointer">Upload files<input id="fileInput" type="file" multiple class="hidden" accept=".txt,.log,.csv,.tsv,.json,.jsonl,.md,.xml,.html,.htm,.yaml,.yml,.ini,.conf,.cfg,.sql,.js,.ts,.py,.srt,.vtt,text/*"></label>`;
+}
+
 function renderViewer() {
-  const t = state.text, v = $('viewer');
+  const d = doc(), t = d.text, v = $('viewer');
   $('textInfo').textContent = t ? `${t.length.toLocaleString()} characters` : '';
   if (state.editing || !t) { v.classList.add('hidden'); $('src').classList.remove('hidden'); $('btnEdit').classList.add('hidden'); $('btnDone').classList.toggle('hidden', !t && !state.editing); return; }
   v.classList.remove('hidden'); $('src').classList.add('hidden'); $('btnEdit').classList.remove('hidden'); $('btnDone').classList.add('hidden');
-  const M = state.marks;
+  const M = state.marks, mine = r => r && r.doc === d.id;
   const pre = [], post = [], innerEx = [];
-  gen.exs.forEach(x => { if (x.spanS > x.s) pre.push({ s: x.s, e: x.spanS }); if (x.spanE < x.e) post.push({ s: x.spanE, e: x.e }); });
-  M.excludes.forEach(x => M.captures.forEach(c => { const s = Math.max(x.s, c.s), e = Math.min(x.e, c.e); if (s < e) innerEx.push({ s, e }); }));
+  gen.exs.forEach(x => { if (x.spanS > x.s) pre.push(toLocal({ s: x.s, e: x.spanS })); if (x.spanE < x.e) post.push(toLocal({ s: x.spanE, e: x.e })); });
+  M.excludes.forEach(x => M.captures.forEach(c => { if (x.doc !== c.doc) return; const s = Math.max(x.s, c.s), e = Math.min(x.e, c.e); if (s < e) innerEx.push({ doc: x.doc, s, e }); }));
   const layers = [
-    ['mk-cap', M.captures], ['mk-neg', negs], ['mk-ex', innerEx], ['mk-ctx', pre.concat(post)], ['mk-ph', M.placeholders]
+    ['mk-cap', M.captures.filter(mine)], ['mk-neg', negs.map(toLocal).filter(mine)], ['mk-ex', innerEx.filter(mine)],
+    ['mk-ctx', pre.concat(post).filter(mine)], ['mk-ph', M.placeholders.filter(mine)]
   ];
-  const ms = activeMatches.filter(m => m.e > m.s);
+  const ms = allMatches.filter(m => m.doc === d.id && m.e > m.s);
   const pts = new Set([0, t.length]);
   layers.forEach(([, arr]) => arr.forEach(r => { pts.add(r.s); pts.add(r.e); }));
   ms.forEach(m => { pts.add(m.s); pts.add(m.e); });
@@ -752,26 +810,28 @@ function renderViewer() {
       const hit = arr.find(r => r.s <= s && r.e >= e);
       if (hit) { cls.push(c); if (c === 'mk-ph' && hit.e === e) { cls.push('ph-end'); label = (PH_TYPES.find(p => p[0] === hit.type) || [0, hit.type])[1] + (hit.name ? ': ' + hit.name : ''); } }
     }
-    // stronger mark wins for background: ph > ctx > ex > neg > cap
     while (mi < ms.length && ms[mi].e <= s) mi++;
     if (mi < ms.length && ms[mi].s <= s && ms[mi].e >= e) { cls.push('hit'); if (ms[mi].s === s) cls.push('hit-start'); }
     const txt = escHtml(t.slice(s, e));
-    html += cls.length ? `<span class="${cls.join(' ')}"${label ? ` data-label="${escHtml(label)}"` : ''}>${txt}</span>` : txt;
+    html += cls.length ? `<span class="${cls.join(' ')}"${label ? ` data-label="${escHtml(label)}"` : ''}${cls.includes('hit-start') ? ` data-ms="${s}"` : ''}>${txt}</span>` : txt;
   }
   v.innerHTML = html;
 }
 
+function docTag(id) { if (!multiDoc()) return ''; const d = docById(id); return d ? `<button class="text-[10px] px-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 truncate max-w-[7rem]" data-goto="${d.id}" title="Show ${escHtml(d.name)}">${escHtml(d.name)}</button>` : ''; }
+
 function renderMarks() {
-  const M = state.marks, t = state.text, el = $('marks');
-  if (!t) { el.innerHTML = '<p class="text-slate-400">Paste some text first, or load the sample.</p>'; return; }
-  if (!M.captures.length && !M.excludes.length) { el.innerHTML = '<p class="text-slate-500">Select the part of the text you want to match, then press <b>Capture</b>. Copying a selection does the same.</p>'; return; }
-  const row = (cls, txt, kind, i, extra = '') => `<div class="flex items-center gap-2"><span class="mono text-xs px-1.5 py-0.5 rounded ${cls} truncate max-w-[60%]" title="${escHtml(txt)}">${escHtml(short(txt, 60))}</span>${extra}<button class="ml-auto text-slate-400 hover:text-rose-600 text-xs" data-del="${kind}:${i}" aria-label="Remove">✕</button></div>`;
+  const M = state.marks, el = $('marks');
+  if (!state.docs.some(d => d.text)) { el.innerHTML = '<p class="text-slate-400">Paste some text first, upload a file, or load the sample.</p>'; return; }
+  if (!M.captures.length && !M.excludes.length) { el.innerHTML = `<p class="text-slate-500">Select the part of the text you want to match, then press <b>Capture</b>. Copying a selection does the same.${multiDoc() ? ' You can pick examples from any of your texts.' : ''}</p>`; return; }
+  const sl = r => docText(r.doc).slice(r.s, r.e);
+  const row = (cls, r, kind, i, extra = '') => `<div class="flex items-center gap-2">${docTag(r.doc)}<span class="mono text-xs px-1.5 py-0.5 rounded ${cls} truncate max-w-[55%]" title="${escHtml(sl(r))}">${escHtml(short(sl(r), 60))}</span>${extra}<button class="ml-auto text-slate-400 hover:text-rose-600 text-xs" data-del="${kind}:${i}" aria-label="Remove">✕</button></div>`;
   let h = '';
   if (M.captures.length) {
     h += `<div><div class="text-xs font-semibold text-slate-500 mb-1">${M.captures.length > 1 ? 'Examples' : 'Example'} to match</div><div class="space-y-1">`;
-    M.captures.forEach((c, i) => { const x = gen.exs.find(x => x.s === c.s && x.e === c.e); h += row('mk-cap', t.slice(c.s, c.e), 'cap', i); });
+    M.captures.forEach((c, i) => { h += row('mk-cap', c, 'cap', i); });
     h += '</div>';
-    if (M.captures.length === 1) h += '<p class="text-xs text-slate-400 mt-1">Select another similar bit and press <b>+ Example</b> to teach it what can change.</p>';
+    if (M.captures.length === 1) h += `<p class="text-xs text-slate-400 mt-1">Select another similar bit${multiDoc() ? ' in any text' : ''} and press <b>+ Example</b> to teach it what can change.</p>`;
     h += '</div>';
   }
   const inner = [], outer = [];
@@ -779,15 +839,15 @@ function renderMarks() {
   if (inner.length) {
     h += '<div><div class="text-xs font-semibold text-slate-500 mb-1">Left out of the match</div><div class="space-y-1">';
     inner.forEach(([x, i]) => {
-      const ex = gen.exs.find(e => x.s < e.e && x.e > e.s);
-      const what = ex && (x.e <= ex.spanS || x.s >= ex.spanE) ? 'context: must be there' : 'matched, not captured';
-      h += row('mk-ex', t.slice(x.s, x.e), 'ex', i, `<span class="text-xs text-slate-400">${what}</span>`);
+      const g = toGlobal(x); const ex = gen.exs.find(e => g.s < e.e && g.e > e.s);
+      const what = ex && (g.e <= ex.spanS || g.s >= ex.spanE) ? 'context: must be there' : 'matched, not captured';
+      h += row('mk-ex', x, 'ex', i, `<span class="text-xs text-slate-400">${what}</span>`);
     });
     h += '</div></div>';
   }
   if (outer.length) {
     h += '<div><div class="text-xs font-semibold text-slate-500 mb-1">Must not match</div><div class="space-y-1">';
-    outer.forEach(([x, i]) => h += row('mk-neg', t.slice(x.s, x.e), 'ex', i));
+    outer.forEach(([x, i]) => h += row('mk-neg', x, 'ex', i));
     h += '</div></div>';
   }
   if (M.placeholders.length) {
@@ -797,7 +857,7 @@ function renderMarks() {
       if (p.gid) { if (seenG.has(p.gid)) return; seenG.add(p.gid); }
       const opts = PH_TYPES.map(([v, l]) => `<option value="${v}"${p.type === v ? ' selected' : ''}>${l}</option>`).join('');
       h += `<div class="border rounded-lg p-2 space-y-1">
-        <div class="flex items-center gap-2"><span class="mono text-xs px-1.5 py-0.5 rounded mk-ph truncate max-w-[40%]" title="${escHtml(t.slice(p.s, p.e))}">${escHtml(short(t.slice(p.s, p.e), 30))}</span>
+        <div class="flex items-center gap-2"><span class="mono text-xs px-1.5 py-0.5 rounded mk-ph truncate max-w-[40%]" title="${escHtml(sl(p))}">${escHtml(short(sl(p), 30))}</span>
           <span class="text-xs text-slate-400">→</span>
           <select class="text-xs border rounded px-1 py-0.5 bg-white" data-phtype="${i}" aria-label="Placeholder type">${opts}</select>
           <input class="text-xs border rounded px-1.5 py-0.5 w-24 mono" data-phname="${i}" placeholder="group name" value="${escHtml(p.name || '')}" aria-label="Group name">
@@ -814,7 +874,7 @@ function renderCands() {
   const el = $('cands'), notes = $('notes');
   notes.innerHTML = gen.notes.map(n => `<div class="mx-3 mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-2 py-1.5">${escHtml(n)}</div>`).join('');
   if (!gen.cands.length) {
-    el.innerHTML = `<div class="text-sm text-slate-500 py-6 text-center">${state.text ? 'Select some text on the left and press <b>Capture</b>.<br><span class="text-xs text-slate-400">Or just copy it with Ctrl/Cmd+C.</span>' : 'Paste text on the left to get started.'}</div>`;
+    el.innerHTML = `<div class="text-sm text-slate-500 py-6 text-center">${state.docs.some(d => d.text) ? 'Select some text on the left and press <b>Capture</b>.<br><span class="text-xs text-slate-400">Or just copy it with Ctrl/Cmd+C.</span>' : 'Paste text or upload files on the left to get started.'}</div>`;
     return;
   }
   const nEx = gen.exs.length;
@@ -826,7 +886,7 @@ function renderCands() {
     else {
       badges.push(okEx ? `<span class="text-emerald-700">✓ ${nEx > 1 ? 'all ' + nEx + ' examples' : 'your example'}</span>` : `<span class="text-amber-700">matches ${c.hits} of ${nEx} examples</span>`);
       if (negs.length) badges.push(c.negHits ? `<span class="text-rose-600">✗ hits ${c.negHits} excluded</span>` : `<span class="text-emerald-700">✓ avoids excluded</span>`);
-      badges.push(`<span class="text-slate-500">${c.count}${c.capped ? '+' : ''} match${c.count === 1 ? '' : 'es'} in text</span>`);
+      badges.push(`<span class="text-slate-500">${c.count}${c.capped ? '+' : ''} match${c.count === 1 ? '' : 'es'} in ${multiDoc() ? 'your texts' : 'text'}</span>`);
     }
     const shown = conv.src === null ? `<div class="text-xs text-slate-400 italic">${escHtml(conv.why)}</div>`
       : `<code class="mono text-[13px] break-all text-slate-900">${state.flavor === 'js' ? '<span class="text-slate-400">/</span>' : ''}${escHtml(conv.src)}${state.flavor === 'js' ? `<span class="text-slate-400">/g${c.flags}</span>` : ''}</code>`;
@@ -850,14 +910,15 @@ function renderCands() {
 function renderMatches(r) {
   const el = $('matches');
   if (!r) { el.innerHTML = ''; return; }
-  if (!r.matches.length) { el.innerHTML = '<p class="text-xs text-slate-400">Nothing in your text matches this pattern.</p>'; return; }
+  if (!r.matches.length) { el.innerHTML = `<p class="text-xs text-slate-400">Nothing in your ${multiDoc() ? 'texts' : 'text'} matches this pattern.</p>`; return; }
   const ms = r.matches.slice(0, 100);
   const nG = ms[0].groups.length;
   const names = ms[0].named ? Object.keys(ms[0].named) : [];
   const nameOf = gi => { if (!ms[0].named || !ms[0].indices || !ms[0].indices.groups) return ''; return names.find(n => { const a = ms[0].indices.groups[n], b = ms[0].indices[gi + 1]; return a && b && a[0] === b[0] && a[1] === b[1] && ms[0].named[n] === ms[0].groups[gi]; }) || ''; };
   const heads = Array.from({ length: Math.min(nG, 6) }, (_, gi) => { const n = nameOf(gi); return `<th class="text-left font-medium px-2 py-1">${n ? escHtml(n) : 'group ' + (gi + 1)}</th>`; }).join('');
-  el.innerHTML = `<div class="overflow-auto max-h-80 border rounded-lg"><table class="w-full text-xs mono"><thead class="bg-slate-50 text-slate-500 sticky top-0"><tr><th class="text-left font-medium px-2 py-1 w-8">#</th><th class="text-left font-medium px-2 py-1">match</th>${heads}</tr></thead><tbody>` +
-    ms.map((m, i) => `<tr class="border-t hover:bg-amber-50 cursor-pointer" data-jump="${m.s}"><td class="px-2 py-1 text-slate-400">${i + 1}</td><td class="px-2 py-1 break-all">${escHtml(short(m.text, 80)) || '<span class="text-slate-400">(empty)</span>'}</td>${m.groups.slice(0, 6).map(g => `<td class="px-2 py-1 break-all">${g === undefined ? '<span class="text-slate-300">-</span>' : escHtml(short(g, 40))}</td>`).join('')}</tr>`).join('') +
+  const md = multiDoc();
+  el.innerHTML = `<div class="overflow-auto max-h-80 border rounded-lg"><table class="w-full text-xs mono"><thead class="bg-slate-50 text-slate-500 sticky top-0"><tr><th class="text-left font-medium px-2 py-1 w-8">#</th>${md ? '<th class="text-left font-medium px-2 py-1">text</th>' : ''}<th class="text-left font-medium px-2 py-1">match</th>${heads}</tr></thead><tbody>` +
+    ms.map((m, i) => `<tr class="border-t hover:bg-amber-50 cursor-pointer" data-jump="${m.s}" data-jdoc="${m.doc}"><td class="px-2 py-1 text-slate-400">${i + 1}</td>${md ? `<td class="px-2 py-1 text-slate-500 font-sans truncate max-w-[8rem]">${escHtml((docById(m.doc) || {}).name || '')}</td>` : ''}<td class="px-2 py-1 break-all">${escHtml(short(m.text, 80)) || '<span class="text-slate-400">(empty)</span>'}</td>${m.groups.slice(0, 6).map(g => `<td class="px-2 py-1 break-all">${g === undefined ? '<span class="text-slate-300">-</span>' : escHtml(short(g, 40))}</td>`).join('')}</tr>`).join('') +
     `</tbody></table></div>${r.matches.length > 100 ? `<p class="text-xs text-slate-400 mt-1">Showing the first 100 of ${r.matches.length}${r.capped ? '+' : ''}.</p>` : ''}`;
 }
 
@@ -868,7 +929,7 @@ function selOffsets() {
   if (!v.contains(r.startContainer) || !v.contains(r.endContainer)) return null;
   const pre = document.createRange(); pre.selectNodeContents(v); pre.setEnd(r.startContainer, r.startOffset);
   const s = pre.toString().length; const e = s + r.toString().length;
-  return e > s ? { s, e } : null;
+  return e > s ? { doc: doc().id, s, e } : null;
 }
 function showPop() {
   const o = selOffsets(); if (!o) { hidePop(); return; }
@@ -900,28 +961,90 @@ function fallbackCopy(s) {
   document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Copy failed. Select the pattern and copy it by hand.'); } ta.remove();
 }
 
-/* ---------- events ---------- */
+/* ---------- texts and files ---------- */
+function dropMarksFor(id) { const M = state.marks; ['captures', 'excludes', 'placeholders'].forEach(k => M[k] = M[k].filter(r => r.doc !== id)); }
 function setText(t) {
-  if (t !== state.text) { state.text = t; state.marks = { captures: [], excludes: [], placeholders: [] }; $('re').value = ''; $('flags').value = ''; }
+  const d = doc();
+  if (t !== d.text) { d.text = t; dropMarksFor(d.id); if (!state.marks.captures.length) { $('re').value = ''; $('flags').value = ''; } }
 }
 function finishEditing() { setText($('src').value); state.editing = false; refresh(true); }
+function switchDoc(i) {
+  if (i === state.active || !state.docs[i]) return;
+  if (state.editing) setText($('src').value);
+  state.active = i; state.editing = !doc().text; $('src').value = doc().text;
+  refresh(true);
+}
+function addDoc(name, text) {
+  const d = { id: newId(), name: name || `Text ${state.docs.length + 1}`, text: text || '' };
+  state.docs.push(d); return d;
+}
+function uniqueName(n) { let name = n, k = 2; while (state.docs.some(d => d.name === name)) name = `${n} (${k++})`; return name; }
+function readText(f) {
+  if (typeof f.text === 'function') return f.text().catch(() => readWithReader(f));
+  return readWithReader(f);
+}
+function readWithReader(f) { return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => bad(r.error); r.readAsText(f); }); }
+async function loadFiles(files) {
+  if (state.editing) setText($('src').value);
+  let added = 0; const skipped = [];
+  for (const f of files) {
+    if (f.size > MAX_FILE) { skipped.push(`${f.name} (over 5 MB)`); continue; }
+    let text;
+    try { text = await readText(f); } catch (e) { skipped.push(f.name); continue; }
+    if (/\u0000/.test(text.slice(0, 4000))) { skipped.push(`${f.name} (not a text file)`); continue; }
+    text = text.replace(/\r\n?/g, '\n');
+    const cur = doc();
+    if (!cur.text && !state.editing && added === 0 && state.docs.length === 1) { cur.name = uniqueName(f.name); cur.text = text; }
+    else if (!cur.text && added === 0) { cur.name = uniqueName(f.name); cur.text = text; }
+    else { addDoc(uniqueName(f.name), text); state.active = state.docs.length - 1; }
+    added++;
+  }
+  state.editing = false; $('src').value = doc().text;
+  refresh(true);
+  if (added) toast(`Added ${added} file${added === 1 ? '' : 's'}. You can pick examples from any text.`);
+  if (skipped.length) setTimeout(() => toast('Skipped: ' + skipped.join(', ')), added ? 2700 : 0);
+}
 
+/* ---------- events ---------- */
 function init() {
   load();
   $('flavor').value = state.flavor;
-  $('src').value = state.text;
+  $('src').value = doc().text;
 
   $('src').addEventListener('paste', () => { const wasEmpty = !$('src').value; setTimeout(() => { if (wasEmpty && $('src').value.trim()) { finishEditing(); toast('Now select the part you want to match.'); } }, 0); });
-  $('btnEdit').onclick = () => { state.editing = true; $('src').value = state.text; renderViewer(); $('src').focus(); };
+  $('btnEdit').onclick = () => { state.editing = true; $('src').value = doc().text; renderViewer(); $('src').focus(); };
   $('btnDone').onclick = finishEditing;
   $('btnSample').onclick = () => {
-    setText(SAMPLE); state.editing = false; $('src').value = SAMPLE;
-    // demo: capture the first email and add a second example
-    const a = SAMPLE.indexOf('alice@example.com'), b = SAMPLE.indexOf('carol@example.org');
-    state.marks.captures = [{ s: a, e: a + 17 }, { s: b, e: b + 17 }];
-    refresh(true); toast('Sample loaded with two example emails picked. Try selecting something else.');
+    const a = { id: newId(), name: 'server.log', text: SAMPLE_LOG }, b = { id: newId(), name: 'notes.txt', text: SAMPLE_NOTES };
+    state.docs = [a, b]; state.active = 0; state.editing = false; state.marks = emptyMarks();
+    // demo: one example email from each text
+    const i = SAMPLE_LOG.indexOf('alice@example.com'), j = SAMPLE_NOTES.indexOf('billing.team@acme-corp.com');
+    state.marks.captures = [{ doc: a.id, s: i, e: i + 17 }, { doc: b.id, s: j, e: j + 26 }];
+    $('src').value = a.text;
+    refresh(true); toast('Sample loaded: two texts, with an example email picked in each.');
   };
-  $('btnClearMarks').onclick = () => { state.marks = { captures: [], excludes: [], placeholders: [] }; $('re').value = ''; $('flags').value = ''; refresh(true); };
+  $('btnClearMarks').onclick = () => { state.marks = emptyMarks(); $('re').value = ''; $('flags').value = ''; refresh(true); };
+
+  $('tabs').addEventListener('click', e => {
+    const t = e.target.closest('[data-tab]'), c = e.target.closest('[data-closetab]');
+    if (t) switchDoc(+t.dataset.tab);
+    else if (c) {
+      const i = +c.dataset.closetab, d = state.docs[i];
+      dropMarksFor(d.id);
+      if (state.docs.length === 1) { d.text = ''; d.name = 'Text 1'; state.editing = true; }
+      else { state.docs.splice(i, 1); if (state.active >= i && state.active > 0) state.active--; state.editing = !doc().text; }
+      $('src').value = doc().text; refresh(true);
+    } else if (e.target.closest('#btnAddText')) {
+      if (state.editing) setText($('src').value);
+      addDoc(); state.active = state.docs.length - 1; state.editing = true; $('src').value = '';
+      refresh(true); $('src').focus();
+    }
+  });
+  $('tabs').addEventListener('change', e => { if (e.target.id === 'fileInput' && e.target.files.length) loadFiles([...e.target.files]); });
+  const panel = $('textPanel');
+  panel.addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); panel.classList.add('ring-2', 'ring-indigo-300'); } });
+  panel.addEventListener('dragleave', () => panel.classList.remove('ring-2', 'ring-indigo-300'));
+  panel.addEventListener('drop', e => { panel.classList.remove('ring-2', 'ring-indigo-300'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); loadFiles([...e.dataTransfer.files]); } });
 
   const v = $('viewer');
   v.addEventListener('mouseup', () => setTimeout(showPop, 0));
@@ -944,7 +1067,7 @@ function init() {
     if (tgt && tgt.getAttribute && tgt.getAttribute('data-internal')) return;
     if (tgt === $('src') || (tgt && tgt.closest && tgt.closest('#src'))) {
       const ta = $('src'); const s = ta.selectionStart, en = ta.selectionEnd;
-      if (en > s) { setText(ta.value); state.editing = false; const r = { s, e: en }; setTimeout(() => { applyMark('capture', r); toast('Captured. Suggestions are on the right.'); }, 0); }
+      if (en > s) { setText(ta.value); state.editing = false; const r = { doc: doc().id, s, e: en }; setTimeout(() => { applyMark('capture', r); toast('Captured. Suggestions are on the right.'); }, 0); }
       return;
     }
     const o = selOffsets();
@@ -952,11 +1075,13 @@ function init() {
   });
 
   $('marks').addEventListener('click', e => {
+    const g = e.target.closest('[data-goto]');
+    if (g) { switchDoc(state.docs.findIndex(d => d.id === g.dataset.goto)); return; }
     const d = e.target.closest('[data-del]'); if (!d) return;
     const [kind, i] = d.dataset.del.split(':'); const M = state.marks;
     if (kind === 'cap') { M.captures.splice(+i, 1); M.placeholders = M.placeholders.filter(p => M.captures.some(c => inside(p, c))); }
     if (kind === 'ex') M.excludes.splice(+i, 1);
-    if (kind === 'ph') { const g = phGroup(+i); M.placeholders = M.placeholders.filter(p => !g.includes(p)); }
+    if (kind === 'ph') { const gp = phGroup(+i); M.placeholders = M.placeholders.filter(p => !gp.includes(p)); }
     refresh(true);
   });
   $('marks').addEventListener('change', e => {
@@ -989,15 +1114,17 @@ function init() {
   $('flavor').onchange = e => { state.flavor = e.target.value; save(); renderCands(); };
 
   let deb;
-  const onRe = () => { clearTimeout(deb); deb = setTimeout(() => { const c = gen.cands[activeIdx]; if (c && (c.src !== $('re').value || c.flags !== $('flags').value)) activeIdx = -1; runActive(); renderViewer(); renderCands(); }, 150); };
+  const onRe = () => { clearTimeout(deb); deb = setTimeout(() => { const c = gen.cands[activeIdx]; if (c && (c.src !== $('re').value || c.flags !== $('flags').value)) activeIdx = -1; runActive(); renderTabs(); renderViewer(); renderCands(); }, 150); };
   $('re').addEventListener('input', onRe); $('flags').addEventListener('input', onRe);
   $('matches').addEventListener('click', e => {
     const tr = e.target.closest('[data-jump]'); if (!tr) return;
-    const sp = [...$('viewer').querySelectorAll('.hit-start')].find((_, i) => activeMatches.filter(m => m.e > m.s)[i] && activeMatches.filter(m => m.e > m.s)[i].s === +tr.dataset.jump);
+    const di = state.docs.findIndex(d => d.id === tr.dataset.jdoc);
+    if (di >= 0 && di !== state.active) { if (state.editing) setText($('src').value); state.active = di; state.editing = false; $('src').value = doc().text; renderTabs(); renderViewer(); }
+    const sp = $('viewer').querySelector(`[data-ms="${tr.dataset.jump}"]`);
     if (sp && sp.scrollIntoView) sp.scrollIntoView({ block: 'center', behavior: 'smooth' });
   });
 
-  state.editing = !state.text;
+  state.editing = !doc().text;
   refresh(true);
 }
 window.RP = RP;
